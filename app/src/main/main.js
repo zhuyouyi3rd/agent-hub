@@ -1,4 +1,4 @@
-'use strict'
+﻿'use strict'
 const { app, BrowserWindow, ipcMain, Menu, shell, dialog } = require('electron')
 const path = require('path')
 const fs = require('fs')
@@ -6,27 +6,87 @@ const fs = require('fs')
 app.setName('AgentHub')
 
 const store = require('./store')
+const accounts = require('./accounts')
 const { Runtime } = require('./runtime')
 
 let win = null
 let rt = null
 
+// ── 单实例：一次只允许开一个 AgentHub
+// 第二次双击快捷方式时，把已经在跑的那个窗口拉到前面，自己退出。
+const gotLock = app.requestSingleInstanceLock()
+if (!gotLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (!win || win.isDestroyed()) return
+    if (win.isMinimized()) win.restore()
+    if (!win.isVisible()) win.show()
+    win.focus()
+  })
+}
+
 function broadcast(evt) {
   if (win && !win.isDestroyed()) win.webContents.send('hub:event', evt)
 }
 
-function createWindow() {
+/**
+ * 登录成功后真正把应用跑起来：切数据目录 → 建运行时 → 换成主界面。
+ * 登录窗口是个 480×620 的小窗，这里顺便把它放大成主窗口。
+ */
+function startSession(user) {
+  try {
+    // 先把「当前是谁」告诉 store，configFile / 数据库路径都依赖它
+    store.setUser(user)
+
+    // 打开这个账号的数据库，必要时把老的 config.json 和 session.json 搬进来
+    const mig = store.init(user.legacy ? '' : user.id)
+    if (mig?.migrated) {
+      console.log('[db] 迁移完成', JSON.stringify(mig.stats || {}))
+    } else if (mig?.reason) {
+      console.log('[db]', mig.reason)
+    }
+
+    const cfg = store.load()
+    // 老版本把工作区放在了安装目录里，重装就全丢了 —— 启动时先搬出来
+    if (store.migrateOutOfInstallDir(cfg)) {
+      store.save({ workspaces: cfg.workspaces, workspace: cfg.workspace })
+    }
+
+    rt = new Runtime(broadcast)
+    rt.configure(cfg)
+
+    if (win && !win.isDestroyed()) {
+      win.setMaximumSize(0, 0)
+      win.setResizable(true)
+      win.setMinimumSize(1020, 640)
+      win.setSize(1360, 880)
+      win.center()
+      win.setTitle('Agent Hub — 多 Agent 群聊协作平台')
+      win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'))
+    }
+    return { ok: true, user }
+  } catch (err) {
+    console.error('[login] 启动会话失败', err)
+    return { ok: false, error: err?.message || String(err) }
+  }
+}
+
+function createWindow(page = 'index.html') {
   win = new BrowserWindow({
-    width: 1360,
-    height: 880,
-    minWidth: 1020,
-    minHeight: 640,
+    width: page === 'login.html' ? 480 : 1360,
+    height: page === 'login.html' ? 620 : 880,
+    resizable: page !== 'login.html',
+    maxWidth: page === 'login.html' ? 480 : undefined,
+    maxHeight: page === 'login.html' ? 620 : undefined,
+    minWidth: page === 'login.html' ? 480 : 1020,
+    minHeight: page === 'login.html' ? 620 : 640,
     show: false,
-    backgroundColor: '#0d1117',
+    backgroundColor: '#f9fbfd',
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#0e1319', symbolColor: '#8b96a8', height: 50 },
-    title: 'Agent Hub — 多 Agent 群聊协作平台',
+    titleBarOverlay: { color: '#f2f5fa', symbolColor: '#58657a', height: 50 },
+    title: page === 'login.html' ? 'Agent Hub — 登录' : 'Agent Hub — 多 Agent 群聊协作平台',
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload', 'preload.js'),
       contextIsolation: true,
@@ -36,7 +96,7 @@ function createWindow() {
   })
 
   Menu.setApplicationMenu(null)
-  win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'))
+  win.loadFile(path.join(__dirname, '..', 'renderer', page))
   win.once('ready-to-show', () => win.show())
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/i.test(url)) shell.openExternal(url)
@@ -44,22 +104,18 @@ function createWindow() {
   })
 }
 
-app.whenReady().then(() => {
+// 没拿到锁的那份已经 quit 了，这里不要再建窗口
+if (gotLock) app.whenReady().then(() => {
   app.setAppUserModelId('com.agenthub.app')
-  rt = new Runtime(broadcast)
 
-  const cfg = store.load()
-  // 老版本把工作区放在了安装目录里，重装就全丢了 —— 启动时先搬出来
-  if (store.migrateOutOfInstallDir(cfg)) {
-    store.save({ workspaces: cfg.workspaces, workspace: cfg.workspace })
-  }
-  rt.configure(cfg)
+  // 老版本（单用户）升上来时，先把现有配置收编成一个「本机」账号
+  accounts.ensureLegacy()
 
-  createWindow()
+  createWindow('login.html')
   registerIpc()
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    if (BrowserWindow.getAllWindows().length === 0) createWindow('login.html')
   })
 })
 
@@ -73,6 +129,24 @@ app.on('before-quit', () => {
 })
 
 function registerIpc() {
+  // ── 登录相关
+  ipcMain.handle('login:list', () => accounts.list())
+
+  ipcMain.handle('login:create', (_e, payload) => {
+    try {
+      const user = accounts.create(payload || {})
+      return { ok: true, user }
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) }
+    }
+  })
+
+  ipcMain.handle('login:pick', async (_e, { id, password }) => {
+    const r = accounts.verify(id, password)
+    if (!r.ok) return r
+    return startSession(r.user)
+  })
+
   ipcMain.handle('hub:init', () => ({
     config: store.load(),
     state: rt.getState(),
@@ -179,6 +253,40 @@ function registerIpc() {
   ipcMain.handle('hub:restore', (_e, { id }) => {
     try { return { ok: true, snapshot: rt.restore(id) } }
     catch (err) { return { ok: false, error: err.message } }
+  })
+
+  const db = require('./db')
+
+// ── 数据库相关的查询
+  ipcMain.handle('hub:deleteMessage', (_e, { id }) => {
+    try { return { ok: db.deleteMessage(id) } } catch (err) { return { ok: false, error: err.message } }
+  })
+
+  ipcMain.handle('hub:searchMessages', (_e, { q }) => {
+    try { return { ok: true, hits: db.searchMessages(q) } } catch (err) { return { ok: false, error: err.message } }
+  })
+
+  ipcMain.handle('hub:deleteSnapshot', (_e, { id }) => {
+    try { return { ok: db.deleteSnapshot(id) } } catch (err) { return { ok: false, error: err.message } }
+  })
+
+  ipcMain.handle('hub:dbStats', () => {
+    try { return { ok: true, stats: db.stats() } } catch (err) { return { ok: false, error: err.message } }
+  })
+
+  ipcMain.handle('hub:openPath', async (_e, { name }) => {
+    try {
+      const root = rt?.workspace
+      if (!root) return { ok: false, error: '没有工作区' }
+      const file = path.resolve(root, String(name || ''))
+      const rel = path.relative(root, file)
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return { ok: false, error: '路径越界' }
+      if (!fs.existsSync(file)) return { ok: false, error: '文件不存在：' + name }
+      const err = await shell.openPath(file)
+      return err ? { ok: false, error: err } : { ok: true }
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) }
+    }
   })
 
   ipcMain.handle('hub:readImage', (_e, { name }) => {

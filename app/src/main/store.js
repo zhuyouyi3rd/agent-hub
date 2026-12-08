@@ -1,7 +1,8 @@
-'use strict'
+﻿'use strict'
 const { app } = require('electron')
 const fs = require('fs')
 const path = require('path')
+const db = require('./db')
 
 const DEFAULTS = {
   rosterName: 'Agent 群聊',
@@ -27,20 +28,93 @@ const DEFAULTS = {
 }
 
 let cache = null
+let currentUser = null
+
+/** 登录后告诉 store 当前是谁，之后的读写都落到这个人的目录 */
+function setUser(user) {
+  currentUser = user || null
+  cache = null
+}
+
+function currentUserId() {
+  return currentUser?.id || ''
+}
+
+function readJsonFile(file) {
+  try {
+    let raw = fs.readFileSync(file, 'utf8')
+    if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1)
+    return JSON.parse(raw)
+  } catch { return null }
+}
+
+/** 各工作区 .hub/session.json 里的历史 */
+function readWorkspaceSessions(workspaces) {
+  const out = {}
+  for (const w of workspaces) {
+    const f = path.join(String(w.path || ''), '.hub', 'session.json')
+    const data = readJsonFile(f)
+    if (data && Array.isArray(data.logs) && data.logs.length) out[w.id] = data.logs
+  }
+  return out
+}
+
+/**
+ * 登录后初始化这个账号的数据库。
+ * 库里是空的，就把老的 config.json 和各工作区 session.json 搬进来。
+ * 迁移成功才把 config.json 留一份 .bak，失败什么都不动。
+ */
+function init(scope) {
+  db.open(scope)
+
+  const st = db.stats()
+  if (st.providers + st.agents + st.workspaces > 0) {
+    return { migrated: false, reason: '数据库已有数据', stats: st }
+  }
+
+  const legacyCfg = readJsonFile(configFile())
+  if (!legacyCfg) return { migrated: false, reason: '没有旧配置，按空库开始' }
+
+  const cfg = { ...structuredClone(DEFAULTS), ...legacyCfg }
+  const sessions = readWorkspaceSessions(cfg.workspaces || [])
+  const r = db.migrateFrom({ cfg, sessionsByWorkspace: sessions })
+
+  if (r.migrated) {
+    try {
+      const src = configFile()
+      const bak = src + '.bak'
+      if (fs.existsSync(src) && !fs.existsSync(bak)) fs.copyFileSync(src, bak)
+    } catch (err) {
+      console.error('[migrate] 备份 config.json 失败', err)
+    }
+    cache = null
+  }
+  return r
+}
 
 function configFile() {
-  return path.join(app.getPath('userData'), 'config.json')
+  // 老账号（从单用户版本升上来的）继续用原来的 config.json，不搬文件
+  if (!currentUser || currentUser.legacy) {
+    return path.join(app.getPath('userData'), 'config.json')
+  }
+  return path.join(app.getPath('userData'), 'users', currentUser.id, 'config.json')
 }
 
 function load() {
   if (cache) return cache
   try {
-    let raw = fs.readFileSync(configFile(), 'utf8')
-    // 记事本 / PowerShell 存盘会带 BOM，JSON.parse 会直接失败，这里先剥掉
-    if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1)
-    cache = { ...structuredClone(DEFAULTS), ...JSON.parse(raw) }
-  } catch {
-    cache = structuredClone(DEFAULTS)
+    const fromDb = db.readConfig()
+    cache = { ...structuredClone(DEFAULTS), ...fromDb }
+  } catch (err) {
+    // 数据库打不开就退回读文件，别让整个应用塌掉
+    console.error('[config] 读数据库失败，退回文件模式：', err?.message || err)
+    try {
+      let raw = fs.readFileSync(configFile(), 'utf8')
+      if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1)
+      cache = { ...structuredClone(DEFAULTS), ...JSON.parse(raw) }
+    } catch {
+      cache = structuredClone(DEFAULTS)
+    }
   }
   if (!Array.isArray(cache.providers)) cache.providers = []
   if (!Array.isArray(cache.agents)) cache.agents = []
@@ -51,10 +125,15 @@ function save(patch) {
   const next = { ...load(), ...(patch || {}) }
   cache = next
   try {
-    fs.mkdirSync(path.dirname(configFile()), { recursive: true })
-    fs.writeFileSync(configFile(), JSON.stringify(next, null, 2), 'utf8')
+    db.writeConfig(next)
   } catch (e) {
-    console.error('[config] 保存失败', e)
+    console.error('[config] 写数据库失败，退回写文件', e)
+    try {
+      fs.mkdirSync(path.dirname(configFile()), { recursive: true })
+      fs.writeFileSync(configFile(), JSON.stringify(next, null, 2), 'utf8')
+    } catch (e2) {
+      console.error('[config] 保存失败', e2)
+    }
   }
   return next
 }
@@ -72,7 +151,13 @@ function dataRoot() {
 }
 
 function workspaceHome() {
-  const dir = path.join(dataRoot(), 'workspace')
+  // 老账号（从单用户版本升上来的）继续用原来的 agents 目录，不搬数据
+  if (!currentUser || currentUser.legacy) {
+    const dir = path.join(dataRoot(), 'workspace')
+    try { fs.mkdirSync(dir, { recursive: true }) } catch {}
+    return dir
+  }
+  const dir = path.join(dataRoot(), 'users', currentUser.id, 'workspace')
   try { fs.mkdirSync(dir, { recursive: true }) } catch {}
   return dir
 }
@@ -153,4 +238,4 @@ function migrateOutOfInstallDir(cfg) {
   return changed
 }
 
-module.exports = { DEFAULTS, load, save, configFile, workspaceRoot, workspaceHome, dataRoot, defaultWorkspace, migrateOutOfInstallDir }
+module.exports = { DEFAULTS, load, save, init, configFile, workspaceRoot, workspaceHome, dataRoot, defaultWorkspace, migrateOutOfInstallDir, setUser, currentUserId }

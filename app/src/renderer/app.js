@@ -7,9 +7,27 @@ const now = (t) => new Date(t || Date.now()).toLocaleTimeString('zh-CN', { hour1
 
 // ─────────────────────────────── 轻量 Markdown（先转义再替换，所以产出一定安全）
 
+// 看起来像工作区里的文件（带常见扩展名），行内代码里的这种要变成可点的入口
+const FILE_EXT = 'png|jpe?g|gif|webp|svg|bmp|md|txt|json|csv|tsv|pdf|docx?|xlsx?|pptx?|html?|css|js|ts|jsx|tsx|py|java|c|cpp|h|rs|go|sh|ps1|bat|yml|yaml|toml|ini|log|zip|rar|7z|mp4|mp3|wav'
+const FILE_RE = new RegExp(`^[\\w\\u4e00-\\u9fa5][\\w\\u4e00-\\u9fa5\\-_.\\/\\\\ ]*\\.(?:${FILE_EXT})$`, 'i')
+const IMG_EXT = /\.(png|jpe?g|gif|webp|svg|bmp)$/i
+
+function looksLikeFile(s) {
+  const t = String(s || '').trim()
+  if (!t || t.length > 180) return false
+  if (/^https?:/i.test(t)) return false
+  return FILE_RE.test(t)
+}
+
 function mdInline(s) {
   return s
-    .replace(/`([^`]+)`/g, '<code class="md-inline">$1</code>')
+    .replace(/`([^`]+)`/g, (m, code) => {
+      const c = code.trim()
+      if (looksLikeFile(c)) {
+        return `<code class="flink" data-file="${c.replace(/"/g, '&quot;')}" title="点开查看">${c}</code>`
+      }
+      return `<code class="md-inline">${code}</code>`
+    })
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>')
@@ -96,6 +114,113 @@ const chat = () => $('#chat')
 const byId = (id) => state.roster.find(a => a.id === id)
 const dot = (a) => `<span class="d" style="background:${a.color}"></span>`
 
+// ── 成员头像：圆角方块脸 + 两只眼睛，眼睛形状按成员顺序分配，不重复
+const AVATAR_EYES = [
+  // 大圆眼
+  '<circle cx="23" cy="29" r="6.4"/><circle cx="41" cy="29" r="6.4"/>',
+  // 菱形眼
+  '<path d="M23 21.4 L30.6 29 L23 36.6 L15.4 29 Z"/><path d="M41 21.4 L48.6 29 L41 36.6 L33.4 29 Z"/>',
+  // 横条眼
+  '<rect x="14.5" y="25.6" width="16.5" height="6.6" rx="3.3"/><rect x="33" y="25.6" width="16.5" height="6.6" rx="3.3"/>',
+  // 竖条眼
+  '<rect x="19" y="20" width="7.8" height="18" rx="3.9"/><rect x="37.2" y="20" width="7.8" height="18" rx="3.9"/>',
+  // 小点眼
+  '<circle cx="23" cy="29" r="4.1"/><circle cx="41" cy="29" r="4.1"/>',
+  // 一方一圆
+  '<rect x="16.4" y="22.9" width="12.8" height="12.8" rx="3"/><circle cx="41" cy="29" r="6.4"/>',
+  // 眯眼（本来就细，眨眼时几乎没变化）
+  '<rect x="15" y="26.6" width="15" height="4.6" rx="2.3"/><rect x="34" y="26.6" width="15" height="4.6" rx="2.3"/>'
+]
+
+function avatarSvg(color, seed, blink) {
+  const eyes = AVATAR_EYES[Math.abs(seed) % AVATAR_EYES.length]
+  // 每个头像的眨眼节奏错开，不然一排一起眨很假
+  const delay = (((seed + 1) * 1.37) % 5.4).toFixed(2)
+  const eyeAttrs = blink
+    ? `class="eyes" style="animation-delay:-${delay}s"`
+    : ''
+  return `<svg viewBox="0 0 64 64" aria-hidden="true">
+    <rect width="64" height="64" rx="19" fill="${color || '#7c8698'}"/>
+    <g fill="#fff" ${eyeAttrs}>${eyes}</g>
+    <circle cx="13" cy="44" r="4.2" fill="#fff" opacity=".20"/>
+    <circle cx="51" cy="44" r="4.2" fill="#fff" opacity=".20"/>
+  </svg>`
+}
+
+function avatarOf(a, size = 20) {
+  const i = state.roster.findIndex(r => r.id === a.id)
+  const seed = i >= 0 ? i : ((a.id || 'a').charCodeAt(0) || 0)
+  // 15px 那种胶囊里的小头像不动，看不清还费电
+  const blink = size >= 20
+  return `<span class="av" style="width:${size}px;height:${size}px">${avatarSvg(a.color, seed, blink)}</span>`
+}
+
+// ── 眨眼 + 视线移动：直接改 SVG 的 transform 属性（CSS 的 scaleY 在 <g> 上不生效）
+// 每个眼睛组同时可能「在看某处」和「正在眨」，两个变换要合并成一条 transform
+const lookPos = new WeakMap()
+
+function applyEyes(g, blink) {
+  const p = lookPos.get(g) || { x: 0, y: 0 }
+  let t = `translate(${p.x} ${p.y})`
+  // 闭眼：把缩放中心挪到眼睛高度（y=29），否则眼睛会往上飞
+  if (blink) t += ' translate(0 29) scale(1 0.08) translate(0 -29)'
+  g.setAttribute('transform', t)
+}
+
+function eyeGroups() {
+  return [...document.querySelectorAll('.av svg .eyes')]
+}
+
+function blinkOnce() {
+  eyeGroups().forEach((g) => {
+    // 每个头像错开一点点，别整排一起眨
+    const wait = Math.random() * 1100
+    setTimeout(() => {
+      if (!g.isConnected) return
+      applyEyes(g, true)
+      setTimeout(() => { if (g.isConnected) applyEyes(g, false) }, 110)
+    }, wait)
+  })
+}
+
+// 看的位置：回正中、左右、上下、斜角
+const LOOKS = [
+  [0, 0], [0, 0],
+  [-2.5, 0], [2.5, 0],
+  [0, -1.9], [0, 1.9],
+  [-1.9, -1.3], [1.9, 1.3]
+]
+
+function lookAround() {
+  eyeGroups().forEach((g) => {
+    // 每个头像看的方位也各自随机，不然像军训
+    const d = LOOKS[Math.floor(Math.random() * LOOKS.length)]
+    lookPos.set(g, { x: d[0], y: d[1] })
+    applyEyes(g, false)
+  })
+}
+
+function startBlink() {
+  const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+  if (reduce) return
+
+  setTimeout(() => { lookAround(); blinkOnce() }, 900)
+
+  // 眨眼：4.2~6.6 秒一轮
+  const blinkLoop = () => {
+    blinkOnce()
+    setTimeout(blinkLoop, 4200 + Math.random() * 2400)
+  }
+  setTimeout(blinkLoop, 3600)
+
+  // 视线：1.9~3.4 秒看一处
+  const lookLoop = () => {
+    lookAround()
+    setTimeout(lookLoop, 1900 + Math.random() * 1500)
+  }
+  setTimeout(lookLoop, 1800)
+}
+
 // ─────────────────────────────── 主题（白天 / 夜晚）
 
 const THEME_KEY = 'hub-theme'
@@ -118,7 +243,42 @@ function currentTheme() {
 }
 
 // 页面一加载就先定主题，避免先闪一下深色
-applyTheme((() => { try { return localStorage.getItem(THEME_KEY) || 'dark' } catch { return 'dark' } })())
+applyTheme((() => { try { return localStorage.getItem(THEME_KEY) || 'light' } catch { return 'light' } })())
+
+// ─────────────────────────────── 主色调（粉 / 蓝 / 绿 / 白）
+
+const ACCENT_KEY = 'hub-accent'
+const ACCENTS = [
+  { id: 'white', name: '白' },
+  { id: 'blue', name: '蓝' },
+  { id: 'pink', name: '粉' },
+  { id: 'green', name: '绿' }
+]
+
+function currentAccent() {
+  return document.documentElement.dataset.accent || 'white'
+}
+
+function applyAccent(id) {
+  const ok = ACCENTS.some(a => a.id === id) ? id : 'white'
+  document.documentElement.dataset.accent = ok
+  try { localStorage.setItem(ACCENT_KEY, ok) } catch {}
+  renderAccentPicker()
+}
+
+function renderAccentPicker() {
+  const box = $('#accentPicker')
+  if (!box) return
+  const cur = currentAccent()
+  box.innerHTML = ACCENTS.map(a => `
+    <button class="accent-swatch" data-accent="${a.id}" data-on="${a.id === cur ? '1' : '0'}"
+            title="${a.name}色主调"></button>`).join('')
+  box.querySelectorAll('.accent-swatch').forEach(btn => {
+    btn.onclick = () => applyAccent(btn.dataset.accent)
+  })
+}
+
+applyAccent((() => { try { return localStorage.getItem(ACCENT_KEY) || 'white' } catch { return 'white' } })())
 
 const STATUS_TEXT = { idle: '空闲', running: '干活中', paused: '已暂停', waiting: '等你拍板' }
 
@@ -135,6 +295,8 @@ async function init() {
     else showWelcome()
     refreshSnaps()
     initCols()
+    startBlink()
+    bindFileLinks()
     bindUI()
     window.hub.onEvent(onEvent)
   } catch (err) {
@@ -259,7 +421,7 @@ function renderMembers() {
   $('#memberList').innerHTML = state.roster.length
     ? state.roster.map(a => `
       <div class="member" data-id="${a.id}">
-        <span class="dot ${a.status === 'running' ? 'busy' : ''}" style="background:${a.color}"></span>
+        ${avatarOf(a, 22)}
         <span class="nm">${esc(a.name)}</span>
         <span class="st">${STATUS_TEXT[a.status] || a.status}</span>
         <button class="kill" data-stop="${a.id}" title="停止这个成员">■</button>
@@ -280,7 +442,7 @@ function renderTargets() {
     const b = document.createElement('button')
     b.className = 'chip' + (state.selected.has(a.id) ? ' on' : '')
     b.dataset.t = a.id
-    b.innerHTML = dot(a) + esc(a.name) +
+    b.innerHTML = avatarOf(a, 15) + esc(a.name) +
       (a.status !== 'idle' ? `<span style="font-size:10px;color:var(--warn)">●</span>` : '')
     b.onclick = () => {
       if (state.selected.has(a.id)) state.selected.delete(a.id)
@@ -362,10 +524,13 @@ async function refreshSnaps() {
 
 // ─────────────────────────────── 消息渲染
 
-function addUser(text) {
+function addUser(text, dbId) {
   const el = document.createElement('div')
   el.className = 'msg user'
-  el.innerHTML = `<div class="head"><span class="who">你</span><span class="time">${now()}</span></div>
+  el.innerHTML = `<div class="head">
+      <span class="who">你</span><span class="time">${now()}</span>
+      ${dbId ? `<button class="msg-del" data-del="${dbId}" title="删除这条记录">×</button>` : ''}
+    </div>
     <div class="body">${esc(text)}</div>`
   chat().appendChild(el)
   scrollDown()
@@ -390,6 +555,7 @@ function addAgent(m) {
   el.className = 'msg agent' + (m.role === 'task' ? ' task' : '')
   el.innerHTML = `
     <div class="head">
+      ${avatarOf(byId(m.agentId) || { id: m.agentId, color: col }, 20)}
       <span class="who" style="color:${col}">${esc(nm)}</span>
       <span class="time">${now(m.at)}</span>
       ${m.role === 'task' ? '<span class="tag">交接进来的任务</span>' : ''}
@@ -567,6 +733,59 @@ function showBigImage(url, name) {
   modal.hidden = false
 }
 
+/**
+ * 点消息里提到的文件名：
+ * 图片在应用内放大看，其他文件交给系统默认程序打开。
+ */
+async function openFileByName(name) {
+  const clean = String(name || '').trim()
+  if (!clean) return
+  const ext = (clean.split('.').pop() || '').toLowerCase()
+
+  if (IMG_EXT.test(clean)) {
+    const r = await window.hub.readImage({ name: clean })
+    if (r?.ok) { showBigImage(r.url, clean); return }
+    toast(r?.error || '这张图打不开')
+    return
+  }
+
+  const r = await window.hub.openPath({ name: clean })
+  if (!r?.ok) toast(r?.error || '打不开这个文件')
+}
+
+// 整个消息区用一个委托监听，重绘多少次都不用重新绑
+function bindFileLinks() {
+  chat().addEventListener('click', (e) => {
+    // 删除单条消息
+    const del = e.target.closest('.msg-del')
+    if (del) {
+      e.preventDefault()
+      e.stopPropagation()
+      const id = Number(del.dataset.del)
+      if (id) deleteMessage(id, del.closest('.msg, .tool'))
+      return
+    }
+
+    const el = e.target.closest('.flink')
+    if (!el) return
+    e.preventDefault()
+    e.stopPropagation()
+    openFileByName(el.dataset.file)
+  })
+}
+
+/** 删掉一条消息记录：数据库 + 界面 + 内存里的 logs */
+async function deleteMessage(id, el) {
+  const r = await window.hub.deleteMessage({ id })
+  if (!r?.ok) { toast('删不掉：' + (r?.error || '未知原因')); return }
+  if (el) {
+    el.style.transition = 'opacity .12s'
+    el.style.opacity = '0'
+    setTimeout(() => el.remove(), 120)
+  }
+  toast('已删除这条记录')
+}
+
 // 切换工作区时，把该工作区的历史消息重新画出来
 const REPLAY_TYPES = new Set(['user_echo', 'user_msg', 'agent_msg', 'agent_say', 'tool_start', 'tool_end', 'handoff', 'system', 'error'])
 
@@ -576,7 +795,7 @@ function replay(logs) {
     if (!REPLAY_TYPES.has(e.type)) continue
     switch (e.type) {
       case 'user_echo':
-      case 'user_msg': addUser(e.text); break
+      case 'user_msg': addUser(e.text, e._dbId); break
       case 'agent_msg':
       case 'agent_say': addAgent(e); break
       case 'tool_start': addTool(e, false); break
@@ -594,7 +813,7 @@ function replay(logs) {
 
 function onEvent(e) {
   switch (e.type) {
-    case 'user_echo': addUser(e.text); break
+    case 'user_echo': addUser(e.text, e._dbId); break
     case 'agent_msg': addAgent(e); break
     case 'agent_say': addAgent({ agentId: e.agentId, text: e.text, at: e.at }); break
     case 'agent_status': {
@@ -665,7 +884,7 @@ async function doSend() {
 // ─────────────────────────────── 左右栏宽度（可拖拽 + 复位）
 
 const COL_CFG = {
-  left: { key: 'hub-col-left', def: 190, min: 150, max: 420, varName: '--wl' },
+  left: { key: 'hub-col-left', def: 200, min: 170, max: 420, varName: '--wl' },
   right: { key: 'hub-col-right', def: 176, min: 120, max: 360, varName: '--wr' }
 }
 
@@ -824,6 +1043,7 @@ function openSettings() {
   $('#maxSteps').value = state.draft.maxSteps || 20
   $('#temperature').value = state.draft.temperature ?? 0.7
   if ($('#computerUse')) $('#computerUse').checked = !!state.draft.computerUse
+  renderAccentPicker()
   $('#modalSettings').hidden = false
 }
 

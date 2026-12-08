@@ -6,6 +6,7 @@ const llm = require('./llm')
 const tools = require('./tools')
 const search = require('./search')
 const store = require('./store')
+const db = require('./db')
 const { SnapshotStore } = require('./snapshot')
 
 const PALETTE = ['#4aa8ff', '#ffb454', '#8b7bff', '#3ddc97', '#ff6b8b', '#38d0d0', '#ffd23d', '#9aa4b2']
@@ -41,9 +42,45 @@ class Runtime {
     if (ev.type !== 'ws_switch') {
       this.logs.push(ev)
       if (this.logs.length > 900) this.logs.splice(0, 300)
+      this.persistEvent(ev)
       this.scheduleSave()
     }
     try { this.rawEmit(ev) } catch (err) { console.error('[emit]', err) }
+  }
+
+  /** 每个工作区一个会话 id */
+  sessionIdFor(wsId) {
+    return `ws:${wsId || this.activeWsId || ''}`
+  }
+
+  /** 值得进数据库重放的事件类型 */
+  static PERSIST = new Set([
+    'user_echo', 'user_msg', 'agent_msg', 'agent_say',
+    'tool_start', 'tool_end', 'handoff', 'system', 'error'
+  ])
+
+  /** 事件落库。失败只打日志，不影响主流程 */
+  persistEvent(ev) {
+    try {
+      if (!Runtime.PERSIST.has(ev.type)) return
+      const id = db.addMessage({
+        sessionId: this.sessionIdFor(),
+        workspaceId: this.activeWsId,
+        agentId: ev.agentId || '',
+        agentName: ev.agentName || '',
+        role: ev.type,
+        kind: ev.type,
+        content: ev.text || ev.content || '',
+        toolName: ev.name || '',
+        toolOk: ev.ok == null ? null : ev.ok,
+        at: ev.at,
+        payload: ev
+      })
+      // 广播时带上数据库 id，前端才知道删哪一条
+      ev._dbId = id
+    } catch (err) {
+      console.error('[db] 写消息失败', err?.message || err)
+    }
   }
 
   /** 文件快照：工作区换了才重建，别每次保存设置都重来一遍 */
@@ -66,32 +103,52 @@ class Runtime {
 
   saveSession(wsId = this.activeWsId) {
     if (!wsId) return
-    const file = this.sessionFile(wsId)
-    if (!file) return
     try {
+      // 各成员的模型上下文（history/trail）整体存 JSON 一列，不拆表
       const agents = {}
       for (const [id, a] of this.agents) {
-        // 不存运行期的 checkpoint 快照（那些是 history 的副本，太占地方，重启后也用不上）
         agents[id] = { history: a.history, trail: a.trail }
       }
-      let data = { version: 1, savedAt: Date.now(), agents, logs: this.logs }
-      let text = JSON.stringify(data)
-
-      // 太大就只留最近的消息流水，别把文件撑爆
-      if (text.length > 8_000_000) {
-        data.logs = this.logs.slice(-200)
-        text = JSON.stringify(data)
-      }
-
-      fs.mkdirSync(path.dirname(file), { recursive: true })
-      fs.writeFileSync(file, text, 'utf8')
+      db.saveSessionState(
+        this.sessionIdFor(wsId), wsId,
+        JSON.stringify({ version: 2, savedAt: Date.now(), agents })
+      )
       this._lastSaveAt = Date.now()
     } catch (err) {
-      console.error('[session] 保存失败', err)
+      console.error('[session] 写数据库失败，退回写文件', err?.message || err)
+      const file = this.sessionFile(wsId)
+      if (!file) return
+      try {
+        const agents = {}
+        for (const [id, a] of this.agents) agents[id] = { history: a.history, trail: a.trail }
+        let data = { version: 1, savedAt: Date.now(), agents, logs: this.logs }
+        let text = JSON.stringify(data)
+        if (text.length > 8_000_000) {
+          data.logs = this.logs.slice(-200)
+          text = JSON.stringify(data)
+        }
+        fs.mkdirSync(path.dirname(file), { recursive: true })
+        fs.writeFileSync(file, text, 'utf8')
+      } catch (e2) {
+        console.error('[session] 保存失败', e2)
+      }
     }
   }
 
   loadSession(wsId) {
+    // 先读数据库
+    try {
+      const sid = this.sessionIdFor(wsId)
+      const state = db.loadSessionState(sid)
+      const logs = db.listMessages(sid)
+      if (state || logs.length) {
+        return { version: 2, agents: state?.agents || {}, logs }
+      }
+    } catch (err) {
+      console.error('[session] 读数据库失败，退回读文件', err?.message || err)
+    }
+
+    // 老数据还在 session.json 里，兼容读一次
     const file = this.sessionFile(wsId)
     if (!file || !fs.existsSync(file)) return null
     try {
@@ -311,7 +368,6 @@ class Runtime {
       (agent.permission || 'standard') === 'standard'
         ? '11. 你执行命令（run_command）前会先请用户确认。被拒绝了就换个办法，不要反复重试同一条命令。'
         : '',
-      agent.system ? `\n补充设定：${agent.system}` : '',
       this.cfg.computerUse && agent.permission !== 'read'
         ? [
             '12. 你可以操作这台电脑（用户已在设置里开启）：',
@@ -321,7 +377,13 @@ class Runtime {
             '   坐标一律用 see_screen 那张图上的像素坐标，我会自动换算，不要自己估算物理分辨率。',
             '   不要连续盲点、不要一次做一大串动作；每步都确认后再继续。找不到目标就停下问用户，别乱点。'
           ].join('\n')
-        : ''
+        : '',
+      '13. 工作区卫生（很重要）：',
+      '   - 计划、草稿、临时脚本、调试用的 txt、试出来的中间图，一律先写到 `.tmp/` 目录下',
+      '   - 任务收尾时不要把中间产物留在根目录；根目录只放用户要的最终成果',
+      '   - `.tmp/` 在任务结束后会被自动清空，所以重要的东西绝对不要放那里',
+      '   - 用户自己的文件不许删，只清你自己建的临时文件',
+      agent.system ? `\n补充设定：${agent.system}` : ''
     ].filter(Boolean).join('\n')
   }
 
@@ -448,6 +510,39 @@ class Runtime {
       agent.status = 'idle'
       agent._abort = null
       this.emit({ type: 'agent_status', agentId: agent.id, status: 'idle' })
+      // 兜底：把这一轮留在 .tmp/ 里的中间产物清掉
+      this.sweepTmp(agent)
+    }
+  }
+
+  /**
+   * 清空工作区的 .tmp/。
+   * 这是和模型约定好的临时区：计划、草稿、临时脚本都该丢这里，
+   * 任务一结束就整个删掉。根目录的成果一律不碰。
+   */
+  sweepTmp(agent) {
+    const root = this.workspace
+    if (!root) return
+    const tmp = path.join(root, '.tmp')
+    if (!fs.existsSync(tmp)) return
+
+    let count = 0
+    const walk = (dir) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, e.name)
+        if (e.isDirectory()) walk(full)
+        else { try { fs.rmSync(full, { force: true }); count++ } catch {} }
+      }
+    }
+    try {
+      walk(tmp)
+      fs.rmSync(tmp, { recursive: true, force: true })
+    } catch (err) {
+      console.error('[cleanup] 清 .tmp 失败', err)
+      return
+    }
+    if (count) {
+      this.emit({ type: 'system', text: `${agent.name} 收尾：清掉了 ${count} 个临时文件` })
     }
   }
 
@@ -595,7 +690,16 @@ class Runtime {
         // 动过文件的工具执行完立刻拍一张，出事了能整片退回
         if (res.ok && (name === 'write_file' || name === 'run_command' || name === 'generate_image')) {
           const sid = this.snap?.commit(`${name} · ${brief}`.slice(0, 100))
-          if (sid) this.emit({ type: 'snap_added' })
+          if (sid) {
+            try {
+              db.addSnapshot({
+                id: String(sid), workspaceId: this.activeWsId,
+                commitHash: String(sid), label: `${name} · ${brief}`.slice(0, 100),
+                fileCount: 0, at: Date.now()
+              })
+            } catch (e) { console.error('[db] 快照索引失败', e?.message || e) }
+            this.emit({ type: 'snap_added' })
+          }
         }
 
         if (agent._handedOff) return
@@ -863,7 +967,16 @@ class Runtime {
   commitSnap(label) {
     if (!this.snap) return null
     const id = this.snap.commit(String(label || '手动存档').slice(0, 100), true)
-    if (id) this.emit({ type: 'snap_added' })
+    if (id) {
+      try {
+        db.addSnapshot({
+          id: String(id), workspaceId: this.activeWsId,
+          commitHash: String(id), label: String(label || '手动存档').slice(0, 100),
+          fileCount: 0, at: Date.now()
+        })
+      } catch (e) { console.error('[db] 快照索引失败', e?.message || e) }
+      this.emit({ type: 'snap_added' })
+    }
     return id
   }
 
