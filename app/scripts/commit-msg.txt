@@ -1,0 +1,27 @@
+feat: 本地多账号、界面重做、SQLite 数据层
+
+本地多账号（app/src/main/accounts.js, login.html/js）
+- 按账号分区存配置和工作区，一台电脑可以让几个人各用各的
+- 老版本升级时自动收编成「本机」账号，数据一点不搬
+- 密码可选，scrypt 哈希存本地；没有注册、没有云端、没有 token
+
+界面（style.css, index.html）
+- 白/蓝/粉/绿四套主色，默认白；左右两栏比主背景深一档
+- 成员头像：圆角方块脸 + 七种眼型，会眨眼、会东张西望
+- 行宽收到 880px，输入框和聊天内容左对齐
+- 修了暗色主题 23 个 CSS 变量自引用导致配色失效的 bug
+- 修了 textarea content-box 导致高度撑破底部的 bug
+
+数据层（db.js）
+- 用 Electron 自带的 node:sqlite，零依赖，不用编译原生模块
+- 7 张表：workspaces / agents / providers / sessions / messages / snapshots / settings
+- 数据库管元数据，git 管文件版本，文件本身留在磁盘
+- 首次启动自动迁移 config.json 和 session.json，行数校验不过就回滚
+
+顺带补的：
+- 删除单条消息（之前只能增不能删）
+- FTS5 + LIKE 双层全文检索（FTS5 默认分词器不切中文词）
+- 快照索引落库，以前只存在内存里重启就没了
+- 单实例锁：第二次双击只把已有窗口拎到前面
+- 临时文件自动清理：.tmp/ 任务结束整个删，根目录一根不碰
+- 消息里提到的文件名变成可点入口
