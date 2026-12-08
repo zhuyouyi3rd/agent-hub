@@ -1,0 +1,61 @@
+﻿<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8" />
+<style>
+  body {
+    margin: 0; padding: 36px 40px;
+    background: #f9fbfd;
+    font-family: "Microsoft YaHei", system-ui, sans-serif;
+    display: flex; gap: 40px; align-items: flex-start;
+  }
+  .col { display: flex; flex-direction: column; gap: 26px; }
+  .cell { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .name { font-size: 12px; color: #58657a; }
+  svg { display: block; }
+  .small { display: flex; gap: 14px; align-items: center; margin-top: 8px; }
+  .small svg { box-shadow: 0 1px 2px #1b24321f; border-radius: 30%; }
+</style>
+</head>
+<body>
+<script>
+const EYES = [
+  ['大圆眼', '<circle cx="23" cy="29" r="6.4"/><circle cx="41" cy="29" r="6.4"/>'],
+  ['菱形眼', '<path d="M23 21.4 L30.6 29 L23 36.6 L15.4 29 Z"/><path d="M41 21.4 L48.6 29 L41 36.6 L33.4 29 Z"/>'],
+  ['横条眼', '<rect x="14.5" y="25.6" width="16.5" height="6.6" rx="3.3"/><rect x="33" y="25.6" width="16.5" height="6.6" rx="3.3"/>'],
+  ['竖条眼', '<rect x="19" y="20" width="7.8" height="18" rx="3.9"/><rect x="37.2" y="20" width="7.8" height="18" rx="3.9"/>'],
+  ['小点眼', '<circle cx="23" cy="29" r="4.1"/><circle cx="41" cy="29" r="4.1"/>'],
+  ['方+圆',  '<rect x="16.4" y="22.9" width="12.8" height="12.8" rx="3"/><circle cx="41" cy="29" r="6.4"/>'],
+  ['眯眼',   '<rect x="15" y="26.6" width="15" height="4.6" rx="2.3"/><rect x="34" y="26.6" width="15" height="4.6" rx="2.3"/>'],
+  ['月牙眼', '<path d="M16 31 a7 7 0 0 1 14 0 Z"/><path d="M34 31 a7 7 0 0 1 14 0 Z"/>']
+]
+const COLORS = ['#4aa8ff', '#a78bfa', '#ffb454', '#3ddc97', '#ff6b8b', '#22c3d6', '#8a94a6', '#d97757']
+
+function svg(color, eyesIdx, size) {
+  return `<svg viewBox="0 0 64 64" width="${size}" height="${size}">
+    <rect width="64" height="64" rx="19" fill="${color}"/>
+    <g fill="#fff">${EYES[eyesIdx][1]}</g>
+    <circle cx="13" cy="44" r="4.2" fill="#fff" opacity=".20"/>
+    <circle cx="51" cy="44" r="4.2" fill="#fff" opacity=".20"/>
+  </svg>`
+}
+
+// 左列：8 种眼睛，同一个底色
+document.write(`<div class="col">`)
+EYES.forEach(([label], i) => {
+  document.write(`<div class="cell">${svg('#4aa8ff', i, 96)}<div class="name">${label}</div></div>`)
+})
+document.write(`</div>`)
+
+// 右列：同一套眼睛换成不同底色
+document.write(`<div class="col">`)
+COLORS.forEach((c, i) => {
+  document.write(`<div class="cell">${svg(c, i % EYES.length, 72)}<div class="name">成员 ${i + 1}</div></div>`)
+})
+document.write(`</div>`)
+
+// 第三列：实际尺寸对比
+document.write(`<div class="col"><div class="cell"><div class="name">实际尺寸 22 / 20 / 15</div><div class="small">${svg('#4aa8ff',0,22)}${svg('#a78bfa',1,20)}${svg('#ffb454',2,15)}</div></div></div>`)
+</script>
+</body>
+</html>

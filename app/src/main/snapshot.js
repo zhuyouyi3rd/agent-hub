@@ -1,4 +1,4 @@
-'use strict'
+﻿'use strict'
 /**
  * 工作区文件快照。
  * 优先用 git（增量、省空间、能看历史）；机器上没装 git 就降级成目录全量复制。
@@ -9,7 +9,7 @@ const path = require('path')
 const { execFileSync } = require('child_process')
 
 const MAX_DIR_SNAPSHOTS = 20
-const IGNORE = ['.hub', 'node_modules', '.git']
+const IGNORE = ['.hub', 'node_modules', '.git', '.tmp']
 
 function hasGit() {
   try {

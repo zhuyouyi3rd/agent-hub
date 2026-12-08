@@ -12,6 +12,12 @@ contextBridge.exposeInMainWorld('hub', {
   answer: (payload) => ipcRenderer.invoke('hub:answer', payload),
   confirm: (payload) => ipcRenderer.invoke('hub:confirm', payload),
   toggleComputer: (on) => ipcRenderer.invoke('hub:toggleComputer', on),
+  // 登录页用（主界面不调用）
+  login: {
+    list: () => ipcRenderer.invoke('login:list'),
+    create: (payload) => ipcRenderer.invoke('login:create', payload),
+    pick: (payload) => ipcRenderer.invoke('login:pick', payload)
+  },
   stop: (payload) => ipcRenderer.invoke('hub:stop', payload),
   reset: () => ipcRenderer.invoke('hub:reset'),
   switchWs: (payload) => ipcRenderer.invoke('hub:switchWs', payload),
@@ -26,6 +32,11 @@ contextBridge.exposeInMainWorld('hub', {
 
   theme: (t) => ipcRenderer.invoke('hub:theme', t),
   readImage: (payload) => ipcRenderer.invoke('hub:readImage', payload),
+  openPath: (payload) => ipcRenderer.invoke('hub:openPath', payload),
+  deleteMessage: (payload) => ipcRenderer.invoke('hub:deleteMessage', payload),
+  searchMessages: (payload) => ipcRenderer.invoke('hub:searchMessages', payload),
+  deleteSnapshot: (payload) => ipcRenderer.invoke('hub:deleteSnapshot', payload),
+  dbStats: () => ipcRenderer.invoke('hub:dbStats'),
   pickFolder: () => ipcRenderer.invoke('hub:pickFolder'),
   openFolder: (p) => ipcRenderer.invoke('hub:openFolder', p),
 

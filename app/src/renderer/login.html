@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8" />
+<title>Agent Hub — 登录</title>
+<style>
+  :root {
+    --bg: #f9fbfd;
+    --bg2: #e8ecf3;
+    --panel: #ffffff;
+    --line: #e3e8f0;
+    --line2: #ccd5e2;
+    --text: #1b2432;
+    --muted: #58657a;
+    --dim: #8a95a6;
+    --accent: #3d4655;
+    --accent2: #2f3743;
+    --danger: #cf3550;
+    --shadow: #1b24321f;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    -webkit-app-region: drag;
+    overflow: hidden;
+  }
+  .card {
+    width: 372px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 30px 28px 24px;
+    box-shadow: 0 12px 40px var(--shadow);
+    -webkit-app-region: no-drag;
+  }
+  .brand {
+    display: flex; align-items: center; gap: 10px;
+    font-size: 17px; font-weight: 700; letter-spacing: .3px;
+  }
+  .brand .mark {
+    width: 26px; height: 26px; border-radius: 8px;
+    background: linear-gradient(135deg, #525c6e, #2f3743);
+    display: grid; place-items: center;
+    color: #fff; font-size: 13px; font-weight: 700;
+  }
+  .sub { margin: 18px 0 12px; font-size: 12px; color: var(--dim); letter-spacing: .5px; }
+
+  .users { display: flex; flex-direction: column; gap: 8px; max-height: 268px; overflow-y: auto; }
+  .user {
+    display: flex; align-items: center; gap: 11px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--panel);
+    cursor: pointer;
+    transition: .14s;
+    text-align: left;
+    font-family: inherit;
+    font-size: 13.5px;
+    color: var(--text);
+    width: 100%;
+  }
+  .user:hover { border-color: var(--line2); background: var(--bg); }
+  .user .face {
+    width: 30px; height: 30px; border-radius: 9px; flex: none;
+    display: grid; place-items: center;
+    color: #fff; font-size: 13px; font-weight: 600;
+  }
+  .user .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .user .lock { font-size: 11px; color: var(--dim); }
+  .user:disabled { opacity: .55; cursor: default; }
+
+  .empty { padding: 22px 0; text-align: center; color: var(--dim); font-size: 12.5px; line-height: 1.9; }
+
+  .add {
+    margin-top: 14px;
+    width: 100%;
+    padding: 10px;
+    border: 1px dashed var(--line2);
+    border-radius: 10px;
+    background: transparent;
+    color: var(--muted);
+    font-family: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+    transition: .14s;
+  }
+  .add:hover { border-color: var(--accent); color: var(--text); background: var(--bg); }
+
+  .hint {
+    margin-top: 16px;
+    font-size: 11px;
+    line-height: 1.8;
+    color: var(--dim);
+    border-top: 1px solid var(--line);
+    padding-top: 12px;
+  }
+
+  /* 密码 / 新建 弹层 */
+  .mask {
+    position: fixed; inset: 0;
+    background: #16202e55;
+    display: grid; place-items: center;
+    z-index: 10;
+  }
+  .mask[hidden] { display: none; }
+  .dialog {
+    width: 300px;
+    background: var(--panel);
+    border-radius: 14px;
+    padding: 22px;
+    box-shadow: 0 16px 48px #1b243233;
+    -webkit-app-region: no-drag;
+  }
+  .dialog h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+  .dialog .who { font-size: 12px; color: var(--dim); margin-bottom: 14px; }
+  .dialog input {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid var(--line2);
+    border-radius: 9px;
+    font-family: inherit;
+    font-size: 13px;
+    color: var(--text);
+    background: var(--panel);
+    outline: none;
+    margin-bottom: 8px;
+  }
+  .dialog input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px #3d46550f; }
+  .err { color: var(--danger); font-size: 11.5px; min-height: 16px; margin-bottom: 6px; }
+  .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; }
+  .btn {
+    padding: 8px 16px; border-radius: 8px; font-family: inherit; font-size: 12.5px;
+    cursor: pointer; border: 1px solid var(--line2); background: var(--panel); color: var(--muted);
+  }
+  .btn:hover { background: var(--bg); }
+  .btn.primary { background: var(--accent2); border-color: var(--accent2); color: #fff; font-weight: 600; }
+  .btn.primary:hover { background: var(--accent); }
+  .btn.primary:disabled { opacity: .5; cursor: default; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="brand"><span class="mark">AH</span>Agent Hub</div>
+    <div class="sub" id="subLine">选择账号</div>
+    <div class="users" id="users"></div>
+    <button class="add" id="btnAdd">＋ 新建账号</button>
+    <div class="hint">
+      账号数据只存在这台电脑上，不会上传到任何服务器。<br />
+      每个账号的 API、成员和工作区互相独立。
+    </div>
+  </div>
+
+  <!-- 输密码 -->
+  <div class="mask" id="maskPwd" hidden>
+    <div class="dialog">
+      <h3>输入密码</h3>
+      <div class="who" id="pwdWho"></div>
+      <input type="password" id="pwdInput" placeholder="密码" autocomplete="current-password" />
+      <div class="err" id="pwdErr"></div>
+      <div class="row">
+        <button class="btn" id="pwdCancel">取消</button>
+        <button class="btn primary" id="pwdOk">进入</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 新建账号 -->
+  <div class="mask" id="maskNew" hidden>
+    <div class="dialog">
+      <h3>新建账号</h3>
+      <div class="who">密码可以留空，那样点一下就直接进</div>
+      <input type="text" id="newName" placeholder="账号名，比如：竹攸翼" maxlength="24" />
+      <input type="password" id="newPwd" placeholder="密码（可留空）" />
+      <div class="err" id="newErr"></div>
+      <div class="row">
+        <button class="btn" id="newCancel">取消</button>
+        <button class="btn primary" id="newOk">创建</button>
+      </div>
+    </div>
+  </div>
+
+<script src="login.js"></script>
+</body>
+</html>
