@@ -1,15 +1,5 @@
-chore: 推送脚本改为自动读取远端 HEAD
+docs: 新增 AGENTS.md，约定每次迭代必须推送仓库
 
-github.com:443 和 SSH 都被阻断，只能走 api.github.com 的 Git Data API。
-原来的脚本把 baseSha 写死成第一个提交，远端一变就推不上去。
-现在改成每次先读远端 main 的当前 HEAD，再以本地为准全量同步。
-
-- 去掉写死的 baseSha，改成动态读取
-- 全量上传本地跟踪文件（目前 96 个），不做增量 diff
-  （远端有些提交是 API 造的，本地没有对应对象，git diff 用不了）
-- 提交说明单独放 commit-msg.txt，避免 PowerShell 读中文参数时编码出错
-- 脚本存成 UTF-8 BOM，否则 PS 5.1 会把中文路径读成乱码
-
-踩坑记录：
-- PS 5.1 按 ANSI 读脚本，UTF-8 无 BOM 的中文会解析失败
-- gh api 的 --jq 参数在 PowerShell 里会被拆开，改用 ConvertFrom-Json
+- 每次项目迭代完成后立即推送 main，不得攒批
+- 推送走 app/scripts/push-via-gh.ps1，提交信息写入 commit-msg.txt
+- README 开发节加上约定入口
