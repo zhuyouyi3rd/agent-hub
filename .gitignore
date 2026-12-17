@@ -12,6 +12,7 @@ config.json.bak
 config.json.*
 .dsh-external-ai.json
 *.bak
+backup/
 
 # 发布产物（安装包体积大，走 Release）
 release/
@@ -22,6 +23,7 @@ output/
 probe/
 *.png
 !app/build/icon.png
+!app/build/icon-ac-v3-coop.png
 *.jpg
 *.jpeg
 

@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<style>
+  body {
+    margin: 0; padding: 34px 36px;
+    background: #eef2ee;
+    font-family: "Microsoft YaHei", system-ui, sans-serif;
+    display: flex; gap: 26px; align-items: flex-start;
+  }
+  .col { width: 214px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+  .name { font-size: 14px; font-weight: 700; color: #1b2432; }
+  .desc { font-size: 11.5px; color: #5b6b62; line-height: 1.75; text-align: center; }
+  .big svg { box-shadow: 0 6px 18px #1b24321f, 0 0 0 1px #d7e3da; border-radius: 24%; display: block; }
+  .row { display: flex; gap: 9px; align-items: center; }
+  .row svg { box-shadow: 0 1px 4px #1b24321a, 0 0 0 1px #d7e3da; border-radius: 24%; display: block; }
+</style>
+</head>
+<body>
+
+<!-- A 三块聚合：三块深浅不同的绿 + 一块白 -->
+<div class="col">
+  <div class="name">A · 三块聚合</div>
+  <div class="big">
+    <svg viewBox="0 0 512 512" width="190" height="190">
+      <rect width="512" height="512" rx="112" fill="#ffffff"/>
+      <rect x="196" y="104" width="120" height="120" rx="30" fill="#8fd8b4"/>
+      <rect x="116" y="252" width="120" height="120" rx="30" fill="#4fae7d"/>
+      <rect x="276" y="252" width="120" height="120" rx="30" fill="#d9e5de"/>
+    </svg>
+  </div>
+  <div class="row">
+    <svg viewBox="0 0 512 512" width="56" height="56"><rect width="512" height="512" rx="112" fill="#ffffff"/><rect x="196" y="104" width="120" height="120" rx="30" fill="#8fd8b4"/><rect x="116" y="252" width="120" height="120" rx="30" fill="#4fae7d"/><rect x="276" y="252" width="120" height="120" rx="30" fill="#d9e5de"/></svg>
+    <svg viewBox="0 0 512 512" width="32" height="32"><rect width="512" height="512" rx="112" fill="#ffffff"/><rect x="196" y="104" width="120" height="120" rx="30" fill="#8fd8b4"/><rect x="116" y="252" width="120" height="120" rx="30" fill="#4fae7d"/><rect x="276" y="252" width="120" height="120" rx="30" fill="#d9e5de"/></svg>
+    <svg viewBox="0 0 512 512" width="17" height="17"><rect width="512" height="512" rx="112" fill="#ffffff"/><rect x="196" y="104" width="120" height="120" rx="30" fill="#8fd8b4"/><rect x="116" y="252" width="120" height="120" rx="30" fill="#4fae7d"/><rect x="276" y="252" width="120" height="120" rx="30" fill="#d9e5de"/></svg>
+  </div>
+  <div class="desc">白底 + 三块绿（浅/中/灰）。<br>最直白地表达「多个 Agent 聚在一起」，缩小后仍是三个色块。</div>
+</div>
+
+<!-- B 字母 A：深绿 A + 浅绿点 -->
+<div class="col">
+  <div class="name">B · 字母 A</div>
+  <div class="big">
+    <svg viewBox="0 0 512 512" width="190" height="190">
+      <rect width="512" height="512" rx="112" fill="#ffffff"/>
+      <path d="M150 372 L256 132 L362 372" fill="none" stroke="#2f8f63" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/>
+      <line x1="198" y1="298" x2="314" y2="298" stroke="#2f8f63" stroke-width="44" stroke-linecap="round"/>
+      <circle cx="256" cy="420" r="17" fill="#8fd8b4"/>
+    </svg>
+  </div>
+  <div class="row">
+    <svg viewBox="0 0 512 512" width="56" height="56"><rect width="512" height="512" rx="112" fill="#ffffff"/><path d="M150 372 L256 132 L362 372" fill="none" stroke="#2f8f63" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/><line x1="198" y1="298" x2="314" y2="298" stroke="#2f8f63" stroke-width="44" stroke-linecap="round"/><circle cx="256" cy="420" r="17" fill="#8fd8b4"/></svg>
+    <svg viewBox="0 0 512 512" width="32" height="32"><rect width="512" height="512" rx="112" fill="#ffffff"/><path d="M150 372 L256 132 L362 372" fill="none" stroke="#2f8f63" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/><line x1="198" y1="298" x2="314" y2="298" stroke="#2f8f63" stroke-width="44" stroke-linecap="round"/><circle cx="256" cy="420" r="17" fill="#8fd8b4"/></svg>
+    <svg viewBox="0 0 512 512" width="17" height="17"><rect width="512" height="512" rx="112" fill="#ffffff"/><path d="M150 372 L256 132 L362 372" fill="none" stroke="#2f8f63" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/><line x1="198" y1="298" x2="314" y2="298" stroke="#2f8f63" stroke-width="44" stroke-linecap="round"/><circle cx="256" cy="420" r="17" fill="#8fd8b4"/></svg>
+  </div>
+  <div class="desc">深绿 A + 浅绿点。<br>最像品牌符号，缩到 17px 仍认得出 A。</div>
+</div>
+
+<!-- C 枢纽放射：中心深绿，三个浅绿 -->
+<div class="col">
+  <div class="name">C · 枢纽放射</div>
+  <div class="big">
+    <svg viewBox="0 0 512 512" width="190" height="190">
+      <rect width="512" height="512" rx="112" fill="#ffffff"/>
+      <g stroke-linecap="round" stroke-width="26">
+        <line x1="256" y1="212" x2="256" y2="146" stroke="#8fd8b4"/>
+        <line x1="294" y1="278" x2="352" y2="312" stroke="#4fae7d"/>
+        <line x1="218" y1="278" x2="160" y2="312" stroke="#8fd8b4"/>
+      </g>
+      <circle cx="256" cy="256" r="44" fill="#2f8f63"/>
+      <circle cx="256" cy="124" r="30" fill="#8fd8b4"/>
+      <circle cx="370" cy="326" r="30" fill="#4fae7d"/>
+      <circle cx="142" cy="326" r="30" fill="#8fd8b4"/>
+    </svg>
+  </div>
+  <div class="row">
+    <svg viewBox="0 0 512 512" width="56" height="56"><rect width="512" height="512" rx="112" fill="#ffffff"/><g stroke-linecap="round" stroke-width="26"><line x1="256" y1="212" x2="256" y2="146" stroke="#8fd8b4"/><line x1="294" y1="278" x2="352" y2="312" stroke="#4fae7d"/><line x1="218" y1="278" x2="160" y2="312" stroke="#8fd8b4"/></g><circle cx="256" cy="256" r="44" fill="#2f8f63"/><circle cx="256" cy="124" r="30" fill="#8fd8b4"/><circle cx="370" cy="326" r="30" fill="#4fae7d"/><circle cx="142" cy="326" r="30" fill="#8fd8b4"/></svg>
+    <svg viewBox="0 0 512 512" width="32" height="32"><rect width="512" height="512" rx="112" fill="#ffffff"/><g stroke-linecap="round" stroke-width="26"><line x1="256" y1="212" x2="256" y2="146" stroke="#8fd8b4"/><line x1="294" y1="278" x2="352" y2="312" stroke="#4fae7d"/><line x1="218" y1="278" x2="160" y2="312" stroke="#8fd8b4"/></g><circle cx="256" cy="256" r="44" fill="#2f8f63"/><circle cx="256" cy="124" r="30" fill="#8fd8b4"/><circle cx="370" cy="326" r="30" fill="#4fae7d"/><circle cx="142" cy="326" r="30" fill="#8fd8b4"/></svg>
+    <svg viewBox="0 0 512 512" width="17" height="17"><rect width="512" height="512" rx="112" fill="#ffffff"/><g stroke-linecap="round" stroke-width="26"><line x1="256" y1="212" x2="256" y2="146" stroke="#8fd8b4"/><line x1="294" y1="278" x2="352" y2="312" stroke="#4fae7d"/><line x1="218" y1="278" x2="160" y2="312" stroke="#8fd8b4"/></g><circle cx="256" cy="256" r="44" fill="#2f8f63"/><circle cx="256" cy="124" r="30" fill="#8fd8b4"/><circle cx="370" cy="326" r="30" fill="#4fae7d"/><circle cx="142" cy="326" r="30" fill="#8fd8b4"/></svg>
+  </div>
+  <div class="desc">中心深绿，三条线连出三个浅绿点。<br>表达「一个中枢调度多个成员」，结构最贴。</div>
+</div>
+
+<!-- D 对话交错：一浅绿一白 -->
+<div class="col">
+  <div class="name">D · 对话交错</div>
+  <div class="big">
+    <svg viewBox="0 0 512 512" width="190" height="190">
+      <rect width="512" height="512" rx="112" fill="#ffffff"/>
+      <rect x="104" y="132" width="234" height="146" rx="46" fill="#8fd8b4"/>
+      <circle cx="186" cy="205" r="13" fill="#ffffff"/>
+      <circle cx="232" cy="205" r="13" fill="#ffffff"/>
+      <circle cx="278" cy="205" r="13" fill="#ffffff"/>
+      <rect x="174" y="242" width="234" height="146" rx="46" fill="#e8f2ec"/>
+      <circle cx="256" cy="315" r="13" fill="#4fae7d"/>
+      <circle cx="302" cy="315" r="13" fill="#4fae7d"/>
+    </svg>
+  </div>
+  <div class="row">
+    <svg viewBox="0 0 512 512" width="56" height="56"><rect width="512" height="512" rx="112" fill="#ffffff"/><rect x="104" y="132" width="234" height="146" rx="46" fill="#8fd8b4"/><circle cx="186" cy="205" r="13" fill="#ffffff"/><circle cx="232" cy="205" r="13" fill="#ffffff"/><circle cx="278" cy="205" r="13" fill="#ffffff"/><rect x="174" y="242" width="234" height="146" rx="46" fill="#e8f2ec"/><circle cx="256" cy="315" r="13" fill="#4fae7d"/><circle cx="302" cy="315" r="13" fill="#4fae7d"/></svg>
+    <svg viewBox="0 0 512 512" width="32" height="32"><rect width="512" height="512" rx="112" fill="#ffffff"/><rect x="104" y="132" width="234" height="146" rx="46" fill="#8fd8b4"/><circle cx="186" cy="205" r="13" fill="#ffffff"/><circle cx="232" cy="205" r="13" fill="#ffffff"/><circle cx="278" cy="205" r="13" fill="#ffffff"/><rect x="174" y="242" width="234" height="146" rx="46" fill="#e8f2ec"/><circle cx="256" cy="315" r="13" fill="#4fae7d"/><circle cx="302" cy="315" r="13" fill="#4fae7d"/></svg>
+    <svg viewBox="0 0 512 512" width="17" height="17"><rect width="512" height="512" rx="112" fill="#ffffff"/><rect x="104" y="132" width="234" height="146" rx="46" fill="#8fd8b4"/><circle cx="186" cy="205" r="13" fill="#ffffff"/><circle cx="232" cy="205" r="13" fill="#ffffff"/><circle cx="278" cy="205" r="13" fill="#ffffff"/><rect x="174" y="242" width="234" height="146" rx="46" fill="#e8f2ec"/><circle cx="256" cy="315" r="13" fill="#4fae7d"/><circle cx="302" cy="315" r="13" fill="#4fae7d"/></svg>
+  </div>
+  <div class="desc">一浅绿一白，两个气泡错开。<br>一眼看出是协作工具，但容易被当成普通聊天软件。</div>
+</div>
+
+<!-- E 四点网络：三个浅绿一个深绿 -->
+<div class="col">
+  <div class="name">E · 四点网络</div>
+  <div class="big">
+    <svg viewBox="0 0 512 512" width="190" height="190">
+      <rect width="512" height="512" rx="112" fill="#ffffff"/>
+      <g stroke-width="12">
+        <line x1="214" y1="171" x2="298" y2="171" stroke="#cfe3d7"/>
+        <line x1="214" y1="341" x2="298" y2="341" stroke="#4fae7d"/>
+        <line x1="171" y1="214" x2="171" y2="298" stroke="#cfe3d7"/>
+        <line x1="341" y1="214" x2="341" y2="298" stroke="#cfe3d7"/>
+      </g>
+      <rect x="128" y="128" width="86" height="86" rx="26" fill="#8fd8b4"/>
+      <rect x="298" y="128" width="86" height="86" rx="26" fill="#d9e5de"/>
+      <rect x="128" y="298" width="86" height="86" rx="26" fill="#d9e5de"/>
+      <rect x="298" y="298" width="86" height="86" rx="26" fill="#2f8f63"/>
+    </svg>
+  </div>
+  <div class="row">
+    <svg viewBox="0 0 512 512" width="56" height="56"><rect width="512" height="512" rx="112" fill="#ffffff"/><g stroke-width="12"><line x1="214" y1="171" x2="298" y2="171" stroke="#cfe3d7"/><line x1="214" y1="341" x2="298" y2="341" stroke="#4fae7d"/><line x1="171" y1="214" x2="171" y2="298" stroke="#cfe3d7"/><line x1="341" y1="214" x2="341" y2="298" stroke="#cfe3d7"/></g><rect x="128" y="128" width="86" height="86" rx="26" fill="#8fd8b4"/><rect x="298" y="128" width="86" height="86" rx="26" fill="#d9e5de"/><rect x="128" y="298" width="86" height="86" rx="26" fill="#d9e5de"/><rect x="298" y="298" width="86" height="86" rx="26" fill="#2f8f63"/></svg>
+    <svg viewBox="0 0 512 512" width="32" height="32"><rect width="512" height="512" rx="112" fill="#ffffff"/><g stroke-width="12"><line x1="214" y1="171" x2="298" y2="171" stroke="#cfe3d7"/><line x1="214" y1="341" x2="298" y2="341" stroke="#4fae7d"/><line x1="171" y1="214" x2="171" y2="298" stroke="#cfe3d7"/><line x1="341" y1="214" x2="341" y2="298" stroke="#cfe3d7"/></g><rect x="128" y="128" width="86" height="86" rx="26" fill="#8fd8b4"/><rect x="298" y="128" width="86" height="86" rx="26" fill="#d9e5de"/><rect x="128" y="298" width="86" height="86" rx="26" fill="#d9e5de"/><rect x="298" y="298" width="86" height="86" rx="26" fill="#2f8f63"/></svg>
+    <svg viewBox="0 0 512 512" width="17" height="17"><rect width="512" height="512" rx="112" fill="#ffffff"/><g stroke-width="12"><line x1="214" y1="171" x2="298" y2="171" stroke="#cfe3d7"/><line x1="214" y1="341" x2="298" y2="341" stroke="#4fae7d"/><line x1="171" y1="214" x2="171" y2="298" stroke="#cfe3d7"/><line x1="341" y1="214" x2="341" y2="298" stroke="#cfe3d7"/></g><rect x="128" y="128" width="86" height="86" rx="26" fill="#8fd8b4"/><rect x="298" y="128" width="86" height="86" rx="26" fill="#d9e5de"/><rect x="128" y="298" width="86" height="86" rx="26" fill="#d9e5de"/><rect x="298" y="298" width="86" height="86" rx="26" fill="#2f8f63"/></svg>
+  </div>
+  <div class="desc">四个方块连成网格，右下深绿高亮。<br>表达「成员各就各位，其中一个在干活」，几何感最强。</div>
+</div>
+
+</body>
+</html>

@@ -8,12 +8,18 @@ const search = require('./search')
 const store = require('./store')
 const db = require('./db')
 const { SnapshotStore } = require('./snapshot')
+const { FlowEngine } = require('./flow-engine')
 
 const PALETTE = ['#4aa8ff', '#ffb454', '#8b7bff', '#3ddc97', '#ff6b8b', '#38d0d0', '#ffd23d', '#9aa4b2']
 const MAX_SNAPSHOTS = 30
 
 const uid = (p = 'x') => p + '-' + crypto.randomBytes(4).toString('hex')
 const clone = (v) => structuredClone(v)
+const clampInt = (v, min, max, fallback) => {
+  const n = Number(v)
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(min, Math.min(max, Math.trunc(n)))
+}
 
 class Runtime {
   constructor(emit) {
@@ -29,6 +35,8 @@ class Runtime {
     this.snap = null          // 文件快照
     this._snapWs = ''
     this.snapshots = []
+    this._flowRunning = false // 工作流画布正在执行
+    this.flowEngine = new FlowEngine(this)
   }
 
   emit(e) {
@@ -208,6 +216,7 @@ class Runtime {
   }
 
   switchWorkspace(id) {
+    if (this._flowRunning) throw new Error('工作流正在运行，先停止或等它结束后再切换工作区')
     const ws = this.workspaces.find(w => w.id === id)
     if (!ws || id === this.activeWsId) return false
 
@@ -490,6 +499,8 @@ class Runtime {
     agent.status = 'running'
     agent.origin = meta.origin || text
     agent._killed = false
+    agent._lastRunError = ''
+    agent._maxStepsHit = false
     agent._handedOff = false
     agent._searchCount = 0
     agent._abort = new AbortController()
@@ -504,6 +515,7 @@ class Runtime {
       await this.loop(agent, prov)
     } catch (err) {
       if (!agent._killed) {
+        agent._lastRunError = err?.message || String(err)
         this.emit({ type: 'error', agentId: agent.id, text: `${agent.name} 出错：${err?.message || err}` })
       }
     } finally {
@@ -708,6 +720,7 @@ class Runtime {
       if (replan) continue
     }
 
+    agent._maxStepsHit = true
     this.emit({ type: 'system', agentId: agent.id, text: `${agent.name} 达到步数上限（${agent.maxSteps}），已暂停。再发一句话让它继续。` })
   }
 
@@ -923,6 +936,7 @@ class Runtime {
   stop(agentId) {
     const agent = this.agents.get(agentId)
     if (!agent) return
+    // 停的是正在跑工作流的那位，就等于停掉整条工作流
     agent._killed = true
     try { agent._abort?.abort() } catch {}
     if (agent._resolve) { const r = agent._resolve; agent._resolve = null; r({ action: 'stop' }) }
@@ -933,8 +947,33 @@ class Runtime {
     this.emit({ type: 'system', text: `${agent.name} 已被你停止。` })
   }
 
+  // ────────────────────────────── 画布 · 工作流（执行引擎见 flow-engine.js）
+
+  /** 中止当前成员这一轮执行（用于单节点超时 / 流程取消，不影响其他任务） */
+  abortRun(agent) {
+    if (!agent) return
+    agent._killed = true
+    try { agent._abort?.abort() } catch {}
+    if (agent._resolve) { const r = agent._resolve; agent._resolve = null; r({ action: 'stop' }) }
+    if (agent._answer) { const r = agent._answer; agent._answer = null; r('（节点超时）') }
+    if (agent._confirm) { const r = agent._confirm; agent._confirm = null; r(false) }
+  }
+
+  async runFlow(flow, options = {}) {
+    return this.flowEngine.runFlow(flow, options)
+  }
+
+  stopFlow(reason = 'stopped') {
+    this.flowEngine.stopFlow(reason)
+  }
+
+  answerFlowPrompt(token, value) {
+    return this.flowEngine.answerPrompt(token, value)
+  }
+
   /** 清空会话：停掉所有成员、丢掉所有对话历史与快照（工作区文件保留） */
   reset() {
+    if (this._flowRunning) this.stopFlow('reset')
     for (const a of this.agents.values()) {
       a._killed = true
       try { a._abort?.abort() } catch {}

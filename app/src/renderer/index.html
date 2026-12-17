@@ -23,6 +23,8 @@
   <aside id="members">
     <div class="sec-title">工作区 <button class="mini" id="addWs" title="新建工作区">+</button></div>
     <div id="wsList"></div>
+    <div class="sec-title gap">画布 <span style="color:var(--dim);font-size:10px;text-transform:none;letter-spacing:0">节点编排</span><button class="mini" id="addFlow" title="新建画布">+</button></div>
+    <div id="flowList"></div>
     <div class="sec-title gap">成员</div>
     <div id="memberList"></div>
     <div class="sec-title gap">历史 <span style="color:var(--dim);font-size:10px;text-transform:none;letter-spacing:0">改文件时自动记</span></div>
@@ -31,19 +33,56 @@
 
   <div class="resizer" data-side="left" title="拖动调整左栏宽度，双击复位"></div>
 
-  <section id="chatWrap">
-    <div id="chat">
-      <div class="welcome">
-        <div class="welcome-t">多 Agent 群聊协作平台</div>
-        <div class="welcome-s">@ 选择接收对象 → 派活 → 随时插话叫停</div>
-        <div class="welcome-hint">
-          第一步：点右上角「设置」，填一个 OpenAI 兼容的 Base URL 和 API Key。<br />
-          第二步：在下面选一个成员，输入任务，回车发送。<br />
-          第三步：它干活的任何时刻，直接打字插话 —— 会在它的下一个检查点停住。
+  <div id="centerWrap">
+    <section id="chatWrap">
+      <div id="chat">
+        <div class="welcome">
+          <div class="welcome-t">多 Agent 群聊协作平台</div>
+          <div class="welcome-s">@ 选择接收对象 → 派活 → 随时插话叫停</div>
+          <div class="welcome-hint">
+            第一步：点右上角「设置」，填一个 OpenAI 兼容的 Base URL 和 API Key。<br />
+            第二步：在下面选一个成员，输入任务，回车发送。<br />
+            第三步：它干活的任何时刻，直接打字插话 —— 会在它的下一个检查点停住。
+          </div>
         </div>
       </div>
-    </div>
-  </section>
+    </section>
+
+    <section id="canvasWrap" hidden>
+      <div id="flowBar">
+        <span class="sec-title" id="flowTitle" style="margin:0">画布</span>
+        <span id="flowStats" class="flow-stats"></span>
+        <span class="grow"></span>
+        <button class="tb" id="flowAddNode" title="添加一个工作流节点">＋ 节点</button>
+        <button class="tb" id="flowRun" title="按通路顺序执行整个工作流">▶ 运行</button>
+        <button class="tb" id="flowResume" title="跳过已经完成的节点，继续跑剩下的" hidden>↻ 续跑</button>
+        <button class="tb" id="flowStop" title="停止正在运行的工作流" hidden>■ 停止</button>
+        <button class="tb" id="flowRunsBtn" title="查看运行记录与节点日志">运行记录</button>
+        <button class="tb" id="flowBack" title="回到对话">返回对话</button>
+      </div>
+      <div id="flowHint">节点可以交给成员、做条件分支、人工确认，或调用另一个画布作为子流程。通路 = 上游产出传给下游；分支只走选中的一条；拖右侧圆点连线，点通路删除。子流程入口是「没有上游连线」的节点，出口是「没有下游连线」的节点，终端产出会合并返回。</div>
+      <div id="flowAsk" hidden></div>
+      <div id="flowScene">
+        <div id="flowStage">
+          <svg id="flowEdges"></svg>
+          <svg id="flowTemp"></svg>
+          <div id="flowNodes"></div>
+        </div>
+      </div>
+      <div id="flowRuns" hidden>
+        <div class="fr-head">
+          <span class="fr-title">运行记录</span>
+          <span id="flowRunsHint" class="fr-hint"></span>
+          <span class="grow"></span>
+          <button class="mini" id="flowRunsClose" title="收起运行记录">×</button>
+        </div>
+        <div id="flowRunsBody">
+          <div id="flowRunsList"></div>
+          <div id="flowRunDetail"></div>
+        </div>
+      </div>
+    </section>
+  </div>
 
   <div class="resizer" data-side="right" title="拖动调整右栏宽度，双击复位"></div>
 
