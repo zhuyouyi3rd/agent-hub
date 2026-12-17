@@ -115,6 +115,15 @@ const state = {
   flowStopRequested: false,
   flowAsk: null,
   flowAskQueue: [],
+  flowView: { x: 0, y: 0, zoom: 1 },
+  flowViewNeedsFit: false,
+  flowSelected: new Set(),
+  flowEditSnapshot: null,
+  flowUndo: [],
+  flowRedo: [],
+  flowClipboard: null,
+  flowSpaceHeld: false,
+  flowDragAgent: '',
   flowRuns: [],
   flowRunsOpen: false,
   selectedRunId: '',
@@ -435,7 +444,7 @@ function shortenPath(p) {
 function renderMembers() {
   $('#memberList').innerHTML = state.roster.length
     ? state.roster.map(a => `
-      <div class="member" data-id="${a.id}">
+      <div class="member" data-id="${a.id}" draggable="true" title="拖到画布，新建这个成员的任务节点">
         ${avatarOf(a, 22)}
         <span class="nm">${esc(a.name)}</span>
         <span class="st">${STATUS_TEXT[a.status] || a.status}</span>
@@ -890,6 +899,7 @@ function onEvent(e) {
       replay(e.logs)
       renderAll()
       refreshSnaps()
+      state.flowClipboard = null
       loadFlowLibrary().then(() => loadFlowRuns())
       toast(`已切换到工作区「${e.name}」`)
       break
@@ -907,6 +917,7 @@ function onEvent(e) {
     case 'flow_start': {
       state.flowRunning = true
       state.flowStopRequested = false
+      clearFlowHistory()
       removeFlowAsksWith(a => a.source === 'flow')
       state.currentRun = createFlowRun(e)
       saveRunRecord(state.currentRun)
@@ -1104,6 +1115,323 @@ const FLOW_OUTPUT_MODE = { full: '完整产出', summary: '仅摘要', files: '�
 let flowSaveTimer = null
 let flowRunSaveTimer = null
 let flowNodeZ = 10
+let flowViewSaveTimer = null
+let flowViewSavePending = null
+
+const FLOW_ZOOM_MIN = 0.2
+const FLOW_ZOOM_MAX = 2.5
+const FLOW_STAGE_W = 12000
+const FLOW_STAGE_H = 8000
+
+// ─────────────────────────────── 画布：视口 / 选择 / 历史
+
+function flowViewKey(id) {
+  return 'hub-flow-view-' + String(id || '')
+}
+
+function readFlowView(id) {
+  try {
+    const v = JSON.parse(localStorage.getItem(flowViewKey(id)) || 'null')
+    if (v && Number.isFinite(+v.x) && Number.isFinite(+v.y) && Number.isFinite(+v.zoom)) {
+      return { x: +v.x, y: +v.y, zoom: Math.max(FLOW_ZOOM_MIN, Math.min(FLOW_ZOOM_MAX, +v.zoom)) }
+    }
+  } catch {}
+  return null
+}
+
+function persistFlowView(id, view) {
+  if (!id) return
+  try {
+    localStorage.setItem(flowViewKey(id), JSON.stringify({ x: view.x, y: view.y, zoom: view.zoom }))
+  } catch {}
+}
+
+function saveFlowViewNow() {
+  if (flowViewSaveTimer) { clearTimeout(flowViewSaveTimer); flowViewSaveTimer = null }
+  flowViewSavePending = null
+  if (state.flow?.id) persistFlowView(state.flow.id, state.flowView)
+}
+
+function scheduleFlowViewSave() {
+  if (!state.flow?.id) return
+  flowViewSavePending = { id: state.flow.id, view: { ...state.flowView } }
+  if (flowViewSaveTimer) clearTimeout(flowViewSaveTimer)
+  flowViewSaveTimer = setTimeout(() => {
+    flowViewSaveTimer = null
+    if (!flowViewSavePending) return
+    persistFlowView(flowViewSavePending.id, flowViewSavePending.view)
+    flowViewSavePending = null
+  }, 220)
+}
+
+function flushFlowViewSave() {
+  if (flowViewSaveTimer) { clearTimeout(flowViewSaveTimer); flowViewSaveTimer = null }
+  if (flowViewSavePending) {
+    persistFlowView(flowViewSavePending.id, flowViewSavePending.view)
+    flowViewSavePending = null
+  }
+}
+
+function applyFlowView() {
+  const stage = $('#flowStage')
+  const scene = $('#flowScene')
+  if (!stage || !scene) return
+  const v = state.flowView
+  stage.style.transform = `translate(${v.x}px, ${v.y}px) scale(${v.zoom})`
+  scene.style.backgroundPosition = `${v.x}px ${v.y}px`
+  scene.style.backgroundSize = `${20 * v.zoom}px ${20 * v.zoom}px`
+  const label = $('#flowZoomReset')
+  if (label) label.textContent = Math.round(v.zoom * 100) + '%'
+}
+
+function setFlowView(view, immediate = false) {
+  state.flowView = {
+    x: Number.isFinite(+view.x) ? +view.x : state.flowView.x,
+    y: Number.isFinite(+view.y) ? +view.y : state.flowView.y,
+    zoom: Math.max(FLOW_ZOOM_MIN, Math.min(FLOW_ZOOM_MAX, Number.isFinite(+view.zoom) ? +view.zoom : state.flowView.zoom))
+  }
+  applyFlowView()
+  if (immediate) saveFlowViewNow()
+  else scheduleFlowViewSave()
+}
+
+function flowClientToWorld(clientX, clientY) {
+  const scene = $('#flowScene')
+  if (!scene) return { x: 0, y: 0 }
+  const r = scene.getBoundingClientRect()
+  return {
+    x: (clientX - r.left - state.flowView.x) / state.flowView.zoom,
+    y: (clientY - r.top - state.flowView.y) / state.flowView.zoom
+  }
+}
+
+function flowVisibleCenter() {
+  const scene = $('#flowScene')
+  if (!scene) return { x: 200, y: 160 }
+  const r = scene.getBoundingClientRect()
+  return flowClientToWorld(r.left + r.width / 2, r.top + r.height / 2)
+}
+
+function flowFindNodeSpot(w = 244, h = 230) {
+  const center = flowVisibleCenter()
+  const sx = center.x - w / 2
+  const sy = center.y - h / 2
+  const rects = state.flow.nodes.map(n => {
+    const el = document.querySelector(`#flowNodes .fnode[data-id="${cssEsc(n.id)}"]`)
+    return { x: n.x, y: n.y, w: el ? el.offsetWidth : 244, h: el ? el.offsetHeight : 222 }
+  })
+  const gap = 28
+  const overlaps = (x, y) => {
+    for (const r of rects) {
+      if (x < r.x + r.w + gap && x + w + gap > r.x && y < r.y + r.h + gap && y + h + gap > r.y) return true
+    }
+    return false
+  }
+  let best = null, bestD = Infinity
+  for (let i = -4; i <= 4; i++) {
+    for (let j = -4; j <= 4; j++) {
+      const x = Math.round(sx + i * 300)
+      const y = Math.round(sy + j * 266)
+      const d = i * i + j * j
+      if (d < bestD && !overlaps(x, y)) {
+        best = { x, y }
+        bestD = d
+      }
+    }
+  }
+  if (best) return best
+  const maxX = rects.reduce((m, r) => Math.max(m, r.x + r.w), 0)
+  return { x: Math.round(maxX + 80), y: Math.round(sy) }
+}
+
+function zoomFlowAt(clientX, clientY, factor) {
+  const scene = $('#flowScene')
+  if (!scene) return
+  const r = scene.getBoundingClientRect()
+  const sx = clientX - r.left
+  const sy = clientY - r.top
+  const old = state.flowView.zoom
+  const zoom = Math.max(FLOW_ZOOM_MIN, Math.min(FLOW_ZOOM_MAX, old * factor))
+  if (zoom === old) return
+  const wx = (sx - state.flowView.x) / old
+  const wy = (sy - state.flowView.y) / old
+  setFlowView({ x: sx - wx * zoom, y: sy - wy * zoom, zoom })
+}
+
+function zoomFlowBy(factor) {
+  const scene = $('#flowScene')
+  if (!scene) return
+  const r = scene.getBoundingClientRect()
+  zoomFlowAt(r.left + r.width / 2, r.top + r.height / 2, factor)
+}
+
+function resetFlowZoom() {
+  const scene = $('#flowScene')
+  if (!scene) return
+  const r = scene.getBoundingClientRect()
+  zoomFlowAt(r.left + r.width / 2, r.top + r.height / 2, 1 / (state.flowView.zoom || 1))
+}
+
+function fitFlowView() {
+  const scene = $('#flowScene')
+  if (!scene || !state.flowOpen) return
+  if (!state.flow.nodes.length) {
+    setFlowView({ x: 0, y: 0, zoom: 1 }, true)
+    return
+  }
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  for (const n of state.flow.nodes) {
+    const el = document.querySelector(`#flowNodes .fnode[data-id="${cssEsc(n.id)}"]`)
+    const w = el ? el.offsetWidth : 240
+    const h = el ? el.offsetHeight : 180
+    minX = Math.min(minX, n.x)
+    minY = Math.min(minY, n.y)
+    maxX = Math.max(maxX, n.x + w)
+    maxY = Math.max(maxY, n.y + h)
+  }
+  if (!Number.isFinite(minX)) return
+  const vw = scene.clientWidth
+  const vh = scene.clientHeight
+  if (vw < 20 || vh < 20) return
+  const pad = 64
+  const bw = Math.max(1, maxX - minX)
+  const bh = Math.max(1, maxY - minY)
+  const zoom = Math.max(FLOW_ZOOM_MIN, Math.min(1, (vw - pad * 2) / bw, (vh - pad * 2) / bh))
+  const x = (vw - bw * zoom) / 2 - minX * zoom
+  const y = (vh - bh * zoom) / 2 - minY * zoom
+  setFlowView({ x, y, zoom }, true)
+}
+
+function flowSnapshotsEqual(a, b) {
+  try { return JSON.stringify(a) === JSON.stringify(b) } catch { return false }
+}
+
+function captureFlowSnapshot() {
+  return {
+    nodes: JSON.parse(JSON.stringify(state.flow.nodes || [])),
+    edges: JSON.parse(JSON.stringify(state.flow.edges || []))
+  }
+}
+
+function restoreFlowSnapshot(snap) {
+  if (!snap) return
+  state.flow.nodes = JSON.parse(JSON.stringify(snap.nodes || []))
+  state.flow.edges = JSON.parse(JSON.stringify(snap.edges || []))
+  flowPruneSelection()
+  renderFlowList()
+  if (state.flowOpen) renderCanvas()
+  updateFlowButtons()
+  scheduleFlowSave()
+}
+
+function pushUndoSnapshot(snap) {
+  state.flowUndo.push(snap)
+  if (state.flowUndo.length > 60) state.flowUndo.shift()
+  state.flowRedo = []
+  updateFlowHud()
+}
+
+function beginFlowEdit() {
+  if (!state.flowEditSnapshot) {
+    state.flowEditSnapshot = captureFlowSnapshot()
+    updateFlowHud()
+  }
+}
+
+function commitFlowEdit() {
+  if (!state.flowEditSnapshot) return false
+  const before = state.flowEditSnapshot
+  state.flowEditSnapshot = null
+  if (flowSnapshotsEqual(before, captureFlowSnapshot())) { updateFlowHud(); return false }
+  pushUndoSnapshot(before)
+  return true
+}
+
+function pushFlowUndo() {
+  commitFlowEdit()
+  pushUndoSnapshot(captureFlowSnapshot())
+}
+
+function clearFlowHistory() {
+  state.flowUndo = []
+  state.flowRedo = []
+  state.flowEditSnapshot = null
+  updateFlowHud()
+}
+
+function undoFlowAction() {
+  if (state.flowRunning) return
+  commitFlowEdit()
+  if (!state.flowUndo.length) return
+  const snap = state.flowUndo.pop()
+  state.flowRedo.push(captureFlowSnapshot())
+  if (state.flowRedo.length > 60) state.flowRedo.shift()
+  restoreFlowSnapshot(snap)
+  updateFlowHud()
+}
+
+function redoFlowAction() {
+  if (state.flowRunning) return
+  if (!state.flowRedo.length) return
+  const snap = state.flowRedo.pop()
+  state.flowUndo.push(captureFlowSnapshot())
+  if (state.flowUndo.length > 60) state.flowUndo.shift()
+  restoreFlowSnapshot(snap)
+  updateFlowHud()
+}
+
+function flowSelectedNodes() {
+  return state.flow.nodes.filter(n => state.flowSelected.has(n.id))
+}
+
+function flowPruneSelection() {
+  const ids = new Set(state.flow.nodes.map(n => n.id))
+  for (const id of [...state.flowSelected]) if (!ids.has(id)) state.flowSelected.delete(id)
+}
+
+function flowUpdateSelectionDom() {
+  $$('#flowNodes .fnode').forEach(el => {
+    el.classList.toggle('selected', state.flowSelected.has(el.dataset.id))
+  })
+  updateFlowHud()
+}
+
+function flowSetSelection(ids) {
+  state.flowSelected = new Set(ids)
+  flowUpdateSelectionDom()
+}
+
+function flowClearSelection() {
+  if (!state.flowSelected.size) return
+  state.flowSelected.clear()
+  flowUpdateSelectionDom()
+}
+
+function updateFlowHud() {
+  const setDisabled = (sel, disabled) => {
+    const el = $(sel)
+    if (el) el.disabled = !!disabled
+  }
+  const running = state.flowRunning
+  const hasNodes = state.flow.nodes.length > 0
+  const hasSel = state.flowSelected.size > 0
+  setDisabled('#flowUndo', running || (!state.flowUndo.length && !state.flowEditSnapshot))
+  setDisabled('#flowRedo', running || !state.flowRedo.length)
+  setDisabled('#flowCopySel', running || !hasSel)
+  setDisabled('#flowPaste', running || !(state.flowClipboard && state.flowClipboard.nodes?.length))
+  setDisabled('#flowDuplicate', running || !hasSel)
+  setDisabled('#flowDeleteSel', running || !hasSel)
+  setDisabled('#flowAutoLayout', running || !hasNodes)
+  setDisabled('#flowTemplates', running)
+  setDisabled('#flowImport', running)
+  const sel = $('#flowSelCount')
+  if (sel) {
+    sel.hidden = !hasSel
+    sel.textContent = hasSel ? `已选 ${state.flowSelected.size}` : ''
+  }
+  const zoom = $('#flowZoomReset')
+  if (zoom) zoom.textContent = Math.round(state.flowView.zoom * 100) + '%'
+}
 
 function normalizeFlow(raw) {
   const nodes = Array.isArray(raw?.nodes) ? raw.nodes.filter(n => n && n.id).map(n => {
@@ -1223,6 +1551,7 @@ async function saveFlowNow() {
 
 /** 读取某个画布；成功返回 true */
 async function loadFlow(id) {
+  if (state.flow?.id && state.flow.id !== id) saveFlowViewNow()
   let raw = null
   try {
     const r = await window.hub.flowGet(id)
@@ -1238,12 +1567,26 @@ async function loadFlow(id) {
   state.selectedRunId = ''
   state.currentRun = null
   state.flowRuns = []
+  state.flowSelected = new Set()
+  state.flowEditSnapshot = null
+  state.flowUndo = []
+  state.flowRedo = []
+  const savedView = readFlowView(id)
+  state.flowView = savedView || { x: 0, y: 0, zoom: 1 }
+  state.flowViewNeedsFit = !savedView && state.flow.nodes.length > 0
   rememberFlow(state.flow.id)
   syncActiveFlowSummary()
   renderFlowList()
   updateFlowButtons()
+  updateFlowHud()
   renderFlowRunDetail()
-  if (state.flowOpen) renderCanvas()
+  if (state.flowOpen) {
+    renderCanvas()
+    if (state.flowViewNeedsFit) {
+      fitFlowView()
+      state.flowViewNeedsFit = false
+    }
+  }
   if (state.flowRunsOpen) loadFlowRuns()
   return true
 }
@@ -1281,6 +1624,12 @@ async function loadFlowLibrary(preferredId = '') {
 
   state.flow = normalizeFlow({})
   state.flowRuns = []
+  state.flowSelected = new Set()
+  state.flowEditSnapshot = null
+  state.flowUndo = []
+  state.flowRedo = []
+  state.flowView = { x: 0, y: 0, zoom: 1 }
+  state.flowViewNeedsFit = false
   renderFlowList()
   updateFlowButtons()
   renderFlowRunDetail()
@@ -1410,6 +1759,11 @@ async function deleteFlow(id) {
   let r
   try { r = await window.hub.flowDelete(id) } catch (err) { r = { ok: false, error: err?.message || String(err) } }
   if (!r?.ok) return toast(r?.error || '删除画布失败')
+  try { localStorage.removeItem(flowViewKey(id)) } catch {}
+  if (flowViewSavePending && flowViewSavePending.id === id) {
+    if (flowViewSaveTimer) { clearTimeout(flowViewSaveTimer); flowViewSaveTimer = null }
+    flowViewSavePending = null
+  }
   state.flows = Array.isArray(r.canvases) ? r.canvases : []
   if (id === state.flow.id) {
     await loadFlowLibrary()
@@ -1428,11 +1782,20 @@ function openCanvas() {
   $('#canvasWrap').hidden = false
   renderFlowList()
   renderCanvas()
+  applyFlowView()
+  if (state.flowViewNeedsFit && state.flow.nodes.length) {
+    fitFlowView()
+    state.flowViewNeedsFit = false
+  }
   renderFlowAsk()
   if (state.flowRunsOpen) loadFlowRuns()
 }
 
 function closeCanvas() {
+  saveFlowViewNow()
+  state.flowSpaceHeld = false
+  const scene = $('#flowScene')
+  if (scene) scene.classList.remove('flow-pan-ready', 'flow-panning', 'flow-drop-ready')
   state.flowOpen = false
   document.body.classList.remove('canvas-mode')
   $('#canvasWrap').hidden = true
@@ -1463,6 +1826,7 @@ function updateFlowButtons() {
   if (title) title.textContent = state.flow.name || '画布'
   const addFlow = $('#addFlow')
   if (addFlow) addFlow.disabled = state.flowRunning
+  updateFlowHud()
 }
 
 function flowOutText(n) {
@@ -1578,7 +1942,7 @@ function flowNodeHtml(n) {
   const maxSteps = Number.isFinite(+n.maxSteps) ? +n.maxSteps : 0
   const retryDis = state.flowRunning || onError !== 'retry' ? 'disabled' : ''
 
-  return `<div class="fnode" data-id="${esc(n.id)}" data-type="${esc(type)}" data-status="${esc(n.status || 'idle')}" style="left:${n.x}px;top:${n.y}px">
+  return `<div class="fnode${state.flowSelected.has(n.id) ? ' selected' : ''}" data-id="${esc(n.id)}" data-type="${esc(type)}" data-status="${esc(n.status || 'idle')}" style="left:${n.x}px;top:${n.y}px">
     <div class="fnode-head">
       <span class="fgrip" title="拖动节点">⠿</span>
       <span class="fdot"></span>
@@ -1618,10 +1982,10 @@ function flowNodeHtml(n) {
 function resizeFlowStage() {
   const stage = $('#flowStage')
   if (!stage) return
-  const maxX = state.flow.nodes.reduce((m, n) => Math.max(m, n.x + 300), 0)
-  const maxY = state.flow.nodes.reduce((m, n) => Math.max(m, n.y + 300), 0)
-  stage.style.width = Math.max(1600, maxX) + 'px'
-  stage.style.height = Math.max(1000, maxY) + 'px'
+  const maxX = state.flow.nodes.reduce((m, n) => Math.max(m, n.x + 400), 0)
+  const maxY = state.flow.nodes.reduce((m, n) => Math.max(m, n.y + 400), 0)
+  stage.style.width = Math.min(40000, Math.max(FLOW_STAGE_W, maxX + 2000)) + 'px'
+  stage.style.height = Math.min(30000, Math.max(FLOW_STAGE_H, maxY + 2000)) + 'px'
 }
 
 function renderCanvas() {
@@ -1631,9 +1995,11 @@ function renderCanvas() {
   resizeFlowStage()
   box.innerHTML = state.flow.nodes.length
     ? state.flow.nodes.map(flowNodeHtml).join('')
-    : '<div class="flow-empty">还没有节点，点上方「＋ 节点」开始搭建工作流</div>'
+    : '<div class="flow-empty">还没有节点：点上方「＋ 节点」，或把左侧成员直接拖进来；也可以从「模板库」开始</div>'
   drawFlowEdges()
+  applyFlowView()
   updateFlowButtons()
+  updateFlowHud()
 }
 
 function updateFlowNodeDom(n) {
@@ -1653,7 +2019,6 @@ function drawFlowEdges() {
   const svg = $('#flowEdges')
   const stage = $('#flowStage')
   if (!svg || !stage) return
-  const sr = stage.getBoundingClientRect()
   const defs = `<defs><marker id="flowArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"></path></marker></defs>`
   const paths = state.flow.edges.map((ed, i) => {
     const a = stage.querySelector(`.fnode[data-id="${cssEsc(ed.from)}"]`)
@@ -1662,10 +2027,9 @@ function drawFlowEdges() {
     const ap = a.querySelector('.fport.out'), bp = b.querySelector('.fport.in')
     if (!ap || !bp) return ''
     const ar = ap.getBoundingClientRect(), br = bp.getBoundingClientRect()
-    const x1 = ar.left + ar.width / 2 - sr.left
-    const y1 = ar.top + ar.height / 2 - sr.top
-    const x2 = br.left + br.width / 2 - sr.left
-    const y2 = br.top + br.height / 2 - sr.top
+    const p1 = flowClientToWorld(ar.left + ar.width / 2, ar.top + ar.height / 2)
+    const p2 = flowClientToWorld(br.left + br.width / 2, br.top + br.height / 2)
+    const x1 = p1.x, y1 = p1.y, x2 = p2.x, y2 = p2.y
     const dx = Math.max(40, Math.abs(x2 - x1) * 0.5)
     const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`
     const src = state.flow.nodes.find(n => n.id === ed.from)
@@ -1679,66 +2043,769 @@ function drawFlowEdges() {
   svg.innerHTML = defs + paths
 }
 
+function makeFlowNode(overrides = {}) {
+  return {
+    id: overrides.id || flowUid('n'),
+    title: overrides.title ?? '节点',
+    prompt: overrides.prompt ?? '',
+    agentId: overrides.agentId ?? state.roster[0]?.id ?? '',
+    type: overrides.type ?? 'agent',
+    branchMode: overrides.branchMode ?? 'ai',
+    subflowId: overrides.subflowId ?? '',
+    outputMode: overrides.outputMode ?? 'full',
+    allowEdit: overrides.allowEdit ?? true,
+    x: overrides.x ?? 60,
+    y: overrides.y ?? 60,
+    status: 'idle', output: '', pass: '', error: '',
+    attempts: 0, elapsedMs: 0, attempt: 0,
+    branchTarget: '', branchTitle: '', cascade: false,
+    onError: overrides.onError ?? 'stop',
+    retries: overrides.retries ?? 1,
+    timeoutSec: overrides.timeoutSec ?? 0,
+    maxSteps: overrides.maxSteps ?? 0
+  }
+}
+
 function addFlowNode() {
   if (state.flowRunning) return toast('工作流运行中，先停止或等它结束再改')
+  pushFlowUndo()
   const i = state.flow.nodes.length
-  state.flow.nodes.push({
-    id: flowUid('n'),
+  const spot = flowFindNodeSpot()
+  const node = makeFlowNode({
     title: '节点 ' + (i + 1),
-    prompt: '',
     agentId: state.roster[0]?.id || '',
+    x: spot.x,
+    y: spot.y
+  })
+  state.flow.nodes.push(node)
+  state.flowSelected = new Set([node.id])
+  renderFlowList()
+  if (state.flowOpen) renderCanvas()
+  updateFlowButtons()
+  scheduleFlowSave()
+}
+
+function flowDeleteNodes(ids) {
+  if (state.flowRunning) return toast('工作流运行中，先停止或等它结束再改')
+  const del = new Set(ids)
+  const existing = state.flow.nodes.filter(n => del.has(n.id))
+  if (!existing.length) return false
+  pushFlowUndo()
+
+  const affected = new Set()
+  const branchSources = new Set()
+  for (const n of existing) {
+    for (const id of flowDescendants(n.id)) affected.add(id)
+    for (const src of flowBranchSourcesOf(n.id)) branchSources.add(src.id)
+  }
+  for (const srcId of branchSources) {
+    for (const id of flowDescendants(srcId)) affected.add(id)
+  }
+
+  state.flow.nodes = state.flow.nodes.filter(n => !del.has(n.id))
+  state.flow.edges = state.flow.edges.filter(e => !del.has(e.from) && !del.has(e.to))
+  for (const id of del) state.flowSelected.delete(id)
+  flowPruneSelection()
+
+  clearFlowResults(affected)
+  renderFlowList()
+  if (state.flowOpen) renderCanvas()
+  updateFlowButtons()
+  scheduleFlowSave()
+  return true
+}
+
+function deleteFlowNode(id) {
+  return flowDeleteNodes([id])
+}
+
+function flowMakeClipboard() {
+  const selected = flowSelectedNodes()
+  if (!selected.length) return null
+  const ids = new Set(selected.map(n => n.id))
+  let minX = Infinity, minY = Infinity
+  const nodes = selected.map(n => {
+    minX = Math.min(minX, n.x)
+    minY = Math.min(minY, n.y)
+    const c = JSON.parse(JSON.stringify(n))
+    flowNodeClear(c)
+    return c
+  })
+  return {
+    nodes,
+    edges: state.flow.edges.filter(e => ids.has(e.from) && ids.has(e.to)).map(e => ({ ...e })),
+    flowId: state.flow.id,
+    pasteCount: 0,
+    minX: Number.isFinite(minX) ? minX : 0,
+    minY: Number.isFinite(minY) ? minY : 0
+  }
+}
+
+function flowPasteClip(clip, notify = true) {
+  if (state.flowRunning) return false
+  if (!clip || !Array.isArray(clip.nodes) || !clip.nodes.length) return false
+  pushFlowUndo()
+
+  const sameFlow = clip.flowId === state.flow.id
+  const center = sameFlow ? null : flowVisibleCenter()
+  const offset = 40 * ((clip.pasteCount || 0) + 1)
+  const idMap = new Map()
+  const newIds = []
+
+  for (const src of clip.nodes) {
+    const n = JSON.parse(JSON.stringify(src))
+    const id = flowUid('n')
+    idMap.set(src.id, id)
+    n.id = id
+    flowNodeClear(n)
+    if (sameFlow) {
+      n.x = Math.round(src.x + offset)
+      n.y = Math.round(src.y + offset)
+    } else {
+      n.x = Math.round(center.x - 120 + (src.x - clip.minX) + offset)
+      n.y = Math.round(center.y - 90 + (src.y - clip.minY) + offset)
+    }
+    state.flow.nodes.push(n)
+    newIds.push(id)
+  }
+  for (const edge of clip.edges || []) {
+    const from = idMap.get(edge.from)
+    const to = idMap.get(edge.to)
+    if (from && to) state.flow.edges.push({ from, to })
+  }
+  clip.pasteCount = (clip.pasteCount || 0) + 1
+  state.flowSelected = new Set(newIds)
+
+  renderFlowList()
+  if (state.flowOpen) renderCanvas()
+  updateFlowButtons()
+  scheduleFlowSave()
+  if (notify) toast(`已粘贴 ${newIds.length} 个节点`)
+  return true
+}
+
+function flowCopySelection() {
+  if (state.flowRunning) return toast('工作流运行中，先停止或等它结束再改')
+  commitFlowEdit()
+  const clip = flowMakeClipboard()
+  if (!clip) return toast('先选中要复制的节点')
+  state.flowClipboard = clip
+  updateFlowHud()
+  toast(`已复制 ${clip.nodes.length} 个节点`)
+}
+
+function flowPasteClipboard() {
+  return flowPasteClip(state.flowClipboard)
+}
+
+function flowDuplicateSelection() {
+  if (state.flowRunning) return toast('工作流运行中，先停止或等它结束再改')
+  commitFlowEdit()
+  const clip = flowMakeClipboard()
+  if (!clip) return toast('先选中要复制的节点')
+  clip.flowId = state.flow.id
+  const ok = flowPasteClip(clip, false)
+  if (ok) toast(`已创建 ${clip.nodes.length} 个副本`)
+  return ok
+}
+
+function flowDeleteSelection() {
+  if (!state.flowSelected.size) return false
+  return flowDeleteNodes([...state.flowSelected])
+}
+
+function flowSelectAll() {
+  flowSetSelection(state.flow.nodes.map(n => n.id))
+}
+
+// 自动布局：先按最长的前驱链分列，再按父节点纵向重心排序，最后把独立连通块上下排开。
+function autoLayoutFlow() {
+  if (state.flowRunning) return toast('工作流运行中，先停止或等它结束再整理')
+  if (!state.flow.nodes.length) return toast('画布上还没有节点')
+  pushFlowUndo()
+
+  const nodes = state.flow.nodes
+  const nodeById = new Map(nodes.map(n => [n.id, n]))
+  const heights = new Map()
+  for (const n of nodes) {
+    const el = document.querySelector(`#flowNodes .fnode[data-id="${cssEsc(n.id)}"]`)
+    heights.set(n.id, el ? Math.max(110, el.offsetHeight) : 170)
+  }
+  const adjacency = new Map(nodes.map(n => [n.id, new Set()]))
+  for (const e of state.flow.edges) {
+    if (adjacency.has(e.from) && adjacency.has(e.to)) {
+      adjacency.get(e.from).add(e.to)
+      adjacency.get(e.to).add(e.from)
+    }
+  }
+
+  const seen = new Set()
+  const components = []
+  for (const n of nodes) {
+    if (seen.has(n.id)) continue
+    const stack = [n.id]
+    const comp = []
+    seen.add(n.id)
+    while (stack.length) {
+      const id = stack.pop()
+      comp.push(id)
+      for (const nb of adjacency.get(id) || []) {
+        if (!seen.has(nb)) {
+          seen.add(nb)
+          stack.push(nb)
+        }
+      }
+    }
+    const minY = Math.min(...comp.map(id => nodeById.get(id).y))
+    const minX = Math.min(...comp.map(id => nodeById.get(id).x))
+    components.push({ ids: comp, minY, minX })
+  }
+  components.sort((a, b) => a.minY - b.minY || a.minX - b.minX)
+
+  const nodeWidth = 240
+  const colGap = 90
+  const rowGap = 40
+  let cursorY = 80
+  let usedCycleFallback = false
+
+  for (const component of components) {
+    const compSet = new Set(component.ids)
+    const parents = new Map(component.ids.map(id => [id, []]))
+    const children = new Map(component.ids.map(id => [id, []]))
+    const indegree = new Map(component.ids.map(id => [id, 0]))
+    for (const e of state.flow.edges) {
+      if (!compSet.has(e.from) || !compSet.has(e.to)) continue
+      if (!children.get(e.from).includes(e.to)) {
+        children.get(e.from).push(e.to)
+        indegree.set(e.to, indegree.get(e.to) + 1)
+      }
+      if (!parents.get(e.to).includes(e.from)) parents.get(e.to).push(e.from)
+    }
+    const queue = component.ids.filter(id => indegree.get(id) === 0)
+    const topo = []
+    while (queue.length) {
+      const id = queue.shift()
+      topo.push(id)
+      for (const child of children.get(id)) {
+        indegree.set(child, indegree.get(child) - 1)
+        if (indegree.get(child) === 0) queue.push(child)
+      }
+    }
+
+    if (topo.length !== component.ids.length) {
+      // 循环通路：不强行破环，按网格排开，保证仍然可用
+      usedCycleFallback = true
+      const cols = Math.min(3, Math.max(1, Math.ceil(Math.sqrt(component.ids.length))))
+      const ordered = [...component.ids].sort((a, b) => {
+        const na = nodeById.get(a), nb = nodeById.get(b)
+        return na.y - nb.y || na.x - nb.x
+      })
+      let y = cursorY
+      for (let rowStart = 0; rowStart < ordered.length; rowStart += cols) {
+        const row = ordered.slice(rowStart, rowStart + cols)
+        const rowHeight = Math.max(...row.map(id => heights.get(id) || 170))
+        row.forEach((id, col) => {
+          const n = nodeById.get(id)
+          n.x = 80 + col * (nodeWidth + colGap)
+          n.y = y
+        })
+        y += rowHeight + rowGap
+      }
+      cursorY = y - rowGap + 90
+      continue
+    }
+
+    const rank = new Map()
+    for (const id of topo) {
+      let r = 0
+      for (const p of parents.get(id)) r = Math.max(r, (rank.get(p) || 0) + 1)
+      rank.set(id, r)
+    }
+    const groups = new Map()
+    for (const id of topo) {
+      const r = rank.get(id)
+      if (!groups.has(r)) groups.set(r, [])
+      groups.get(r).push(id)
+    }
+    const ranks = [...groups.keys()].sort((a, b) => a - b)
+    const totals = new Map()
+    let maxTotal = 0
+    for (const r of ranks) {
+      const list = groups.get(r)
+      const total = list.reduce((sum, id) => sum + (heights.get(id) || 170), 0) + rowGap * Math.max(0, list.length - 1)
+      totals.set(r, total)
+      maxTotal = Math.max(maxTotal, total)
+    }
+    const assignedY = new Map()
+    for (const r of ranks) {
+      const list = groups.get(r)
+      const centerOf = (id) => {
+        if (assignedY.has(id)) return assignedY.get(id) + (heights.get(id) || 170) / 2
+        const n = nodeById.get(id)
+        return n.y + (heights.get(id) || 170) / 2
+      }
+      list.sort((a, b) => {
+        const pa = parents.get(a), pb = parents.get(b)
+        const ya = pa.length ? pa.reduce((s, p) => s + centerOf(p), 0) / pa.length : centerOf(a)
+        const yb = pb.length ? pb.reduce((s, p) => s + centerOf(p), 0) / pb.length : centerOf(b)
+        if (ya !== yb) return ya - yb
+        const na = nodeById.get(a), nb = nodeById.get(b)
+        return na.y - nb.y || na.x - nb.x
+      })
+      let y = cursorY + (maxTotal - (totals.get(r) || 0)) / 2
+      for (const id of list) {
+        const n = nodeById.get(id)
+        n.x = 80 + r * (nodeWidth + colGap)
+        n.y = Math.round(y)
+        assignedY.set(id, n.y)
+        y += (heights.get(id) || 170) + rowGap
+      }
+    }
+    cursorY += maxTotal + 90
+  }
+
+  for (const n of state.flow.nodes) {
+    n.x = Math.max(0, Math.round(n.x))
+    n.y = Math.max(0, Math.round(n.y))
+  }
+
+  resizeFlowStage()
+  renderCanvas()
+  renderFlowList()
+  updateFlowButtons()
+  scheduleFlowSave()
+  fitFlowView()
+  toast(usedCycleFallback ? '已整理；检测到循环通路，循环部分按网格排开' : '已按通路顺序一键整理')
+}
+
+function openShortcutsModal() {
+  const modal = $('#modalShortcuts')
+  if (modal) modal.hidden = false
+}
+
+function flowTemplates() {
+  const node = (id, title, prompt, slot, x, y, extra = {}) => ({
+    id, title, prompt,
+    agentId: typeof slot === 'number' ? '@slot' + slot : '',
+    x, y,
     type: 'agent',
     branchMode: 'ai',
     subflowId: '',
     outputMode: 'full',
     allowEdit: true,
-    x: 60 + (i % 3) * 280,
-    y: 60 + Math.floor(i / 3) * 230,
-    status: 'idle', output: '', pass: '', error: '',
-    attempts: 0, elapsedMs: 0, attempt: 0,
-    branchTarget: '', branchTitle: '', cascade: false,
-    onError: 'stop', retries: 1, timeoutSec: 0, maxSteps: 0
+    ...extra
   })
-  renderFlowList()
-  if (state.flowOpen) renderCanvas()
-  scheduleFlowSave()
+  return [
+    {
+      id: 'relay',
+      name: '接力写作',
+      desc: '调研 → 起草 → 润色，三个成员接力完成',
+      openKey: 'main',
+      previewKey: 'main',
+      canvases: [{
+        key: 'main',
+        name: '接力写作',
+        nodes: [
+          node('r1', '调研', '收集主题相关的关键信息，列出 5 条要点', 0, 80, 80),
+          node('r2', '起草', '根据调研要点写出一版完整初稿', 1, 380, 80),
+          node('r3', '润色', '润色语言、检查逻辑，给出最终版', 2, 680, 80)
+        ],
+        edges: [{ from: 'r1', to: 'r2' }, { from: 'r2', to: 'r3' }]
+      }]
+    },
+    {
+      id: 'parallel',
+      name: '并行调研 → 汇合',
+      desc: '三位成员各写一版方案，再由一位成员合并',
+      openKey: 'main',
+      previewKey: 'main',
+      canvases: [{
+        key: 'main',
+        name: '并行调研 → 汇合',
+        nodes: [
+          node('p1', '方案 A', '从成本角度提出一版方案', 0, 80, 80),
+          node('p2', '方案 B', '从体验角度提出一版方案', 1, 80, 360),
+          node('p3', '方案 C', '从风险角度提出一版方案', 2, 80, 640),
+          node('p4', '汇合建议', '比较三版方案，合并成一份最终建议', 3, 380, 360)
+        ],
+        edges: [{ from: 'p1', to: 'p4' }, { from: 'p2', to: 'p4' }, { from: 'p3', to: 'p4' }]
+      }]
+    },
+    {
+      id: 'review',
+      name: '条件分支 + 人工确认',
+      desc: '先判断初稿是否通过，通过后人工确认再定稿',
+      openKey: 'main',
+      previewKey: 'main',
+      canvases: [{
+        key: 'main',
+        name: '条件分支 + 人工确认',
+        nodes: [
+          node('v1', '写初稿', '根据主题写一版方案初稿', 0, 80, 220),
+          node('v2', '判断是否通过', '根据初稿内容判断：结构完整、论据清楚就选「人工确认」，否则选「返工」。', 1, 380, 220, { type: 'branch' }),
+          node('v3', '人工确认', '检查初稿，确认后交给下游定稿', null, 680, 60, { type: 'approval' }),
+          node('v4', '定稿', '根据确认后的内容完成最终定稿', 2, 980, 60),
+          node('v5', '返工', '给出 3 条具体的返工修改建议', 3, 680, 380)
+        ],
+        edges: [{ from: 'v1', to: 'v2' }, { from: 'v2', to: 'v3' }, { from: 'v2', to: 'v5' }, { from: 'v3', to: 'v4' }]
+      }]
+    },
+    {
+      id: 'subflow',
+      name: '子流程示例',
+      desc: '父流程调用「资料整理」子流程，再人工确认和定稿',
+      openKey: 'main',
+      previewKey: 'main',
+      canvases: [
+        {
+          key: 'child',
+          name: '子流程：资料整理',
+          nodes: [
+            node('c1', '整理入口', '把父流程传来的材料整理成结构化要点', 0, 80, 160),
+            node('c2', '整理出口', '检查要点并输出一份简洁摘要', 1, 380, 160)
+          ],
+          edges: [{ from: 'c1', to: 'c2' }]
+        },
+        {
+          key: 'main',
+          name: '主流程：调研与定稿',
+          nodes: [
+            node('m1', '收集材料', '收集与主题相关的原始材料', 2, 80, 180),
+            node('m2', '调用资料整理', '请把以下材料整理成结构化要点', null, 380, 180, { type: 'subflow', subflowId: '@canvas:child' }),
+            node('m3', '人工确认', '请确认资料整理的结果', null, 680, 180, { type: 'approval' }),
+            node('m4', '定稿', '根据确认后的内容写出最终版本', 3, 980, 180)
+          ],
+          edges: [{ from: 'm1', to: 'm2' }, { from: 'm2', to: 'm3' }, { from: 'm3', to: 'm4' }]
+        }
+      ]
+    },
+    {
+      id: 'blank',
+      name: '空白画布',
+      desc: '不预置节点，从空白开始自由搭建',
+      openKey: 'main',
+      previewKey: 'main',
+      canvases: [{ key: 'main', name: '工作流画布', nodes: [], edges: [] }]
+    }
+  ]
 }
 
-function deleteFlowNode(id) {
-  if (state.flowRunning) return toast('工作流运行中，先停止或等它结束再改')
-  const descendants = flowDescendants(id)
-  const branchSources = flowBranchSourcesOf(id).map(n => n.id)
-  descendants.delete(id)
-  state.flow.nodes = state.flow.nodes.filter(n => n.id !== id)
-  state.flow.edges = state.flow.edges.filter(e => e.from !== id && e.to !== id)
-  const clearIds = new Set(descendants)
-  for (const srcId of branchSources) {
-    for (const d of flowDescendants(srcId)) clearIds.add(d)
+function flowTemplatePreviewHeight(n) {
+  return n.type === 'branch' ? 170 : 150
+}
+
+function flowTemplatePreviewColor(n) {
+  if (n.type === 'branch') return 'var(--purple)'
+  if (n.type === 'approval') return 'var(--warn)'
+  if (n.type === 'subflow') return 'var(--accent)'
+  return 'var(--line2)'
+}
+
+function flowTemplatePreviewSvg(tpl) {
+  const key = tpl.previewKey || tpl.openKey || tpl.canvases[0]?.key
+  const canvas = tpl.canvases.find(c => c.key === key) || tpl.canvases[0]
+  const nodes = Array.isArray(canvas?.nodes) ? canvas.nodes : []
+  if (!nodes.length) {
+    return '<svg viewBox="0 0 360 200" aria-hidden="true"><rect x="42" y="48" width="276" height="104" rx="18" fill="none" style="stroke:var(--line2)" stroke-width="4" stroke-dasharray="12 10"/><text x="180" y="111" text-anchor="middle" font-size="22" style="fill:var(--dim);font-family:inherit">空白画布</text></svg>'
   }
-  clearFlowResults(clearIds)
-  renderFlowList()
-  if (state.flowOpen) renderCanvas()
-  scheduleFlowSave()
+  const nodeMap = new Map(nodes.map(n => [n.id, n]))
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  for (const n of nodes) {
+    minX = Math.min(minX, n.x)
+    minY = Math.min(minY, n.y)
+    maxX = Math.max(maxX, n.x + 240)
+    maxY = Math.max(maxY, n.y + flowTemplatePreviewHeight(n))
+  }
+  const pad = 28
+  const viewBox = `${minX - pad} ${minY - pad} ${maxX - minX + pad * 2} ${maxY - minY + pad * 2}`
+
+  const edges = (canvas.edges || []).map(e => {
+    const a = nodeMap.get(e.from), b = nodeMap.get(e.to)
+    if (!a || !b) return ''
+    const x1 = a.x + 240, y1 = a.y + flowTemplatePreviewHeight(a) / 2
+    const x2 = b.x, y2 = b.y + flowTemplatePreviewHeight(b) / 2
+    const dx = Math.max(30, Math.abs(x2 - x1) * 0.45)
+    return `<path d="M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}" fill="none" style="stroke:var(--line2)" stroke-width="6" stroke-linecap="round"/>`
+  }).join('')
+
+  const boxes = nodes.map(n => {
+    const h = flowTemplatePreviewHeight(n)
+    const title = String(n.title || '节点')
+    const label = title.length > 9 ? title.slice(0, 9) + '…' : title
+    return `<g>
+      <rect x="${n.x}" y="${n.y}" width="240" height="${h}" rx="18" style="fill:var(--panel2);stroke:${flowTemplatePreviewColor(n)}" stroke-width="6"/>
+      <circle cx="${n.x + 24}" cy="${n.y + 26}" r="7" style="fill:${flowTemplatePreviewColor(n)}"/>
+      <text x="${n.x + 40}" y="${n.y + 33}" font-size="22" style="fill:var(--text);font-family:inherit">${esc(label)}</text>
+    </g>`
+  }).join('')
+
+  return `<svg viewBox="${viewBox}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">${edges}${boxes}</svg>`
+}
+
+function openTemplatesModal() {
+  if (state.flowRunning) return toast('工作流运行中，先停止或等它结束再看模板')
+  const grid = $('#templateGrid')
+  const modal = $('#modalTemplates')
+  if (!grid || !modal) return
+  const templates = flowTemplates()
+  grid.innerHTML = templates.map(tpl => {
+    const totalNodes = tpl.canvases.reduce((sum, c) => sum + (c.nodes?.length || 0), 0)
+    const multi = tpl.canvases.length > 1
+    return `<button type="button" class="template-card" data-template="${esc(tpl.id)}">
+      <div class="template-preview">${flowTemplatePreviewSvg(tpl)}</div>
+      <div class="template-name">${esc(tpl.name)}</div>
+      <div class="template-desc">${esc(tpl.desc)}</div>
+      <div class="template-meta">
+        <span class="tag">${totalNodes ? totalNodes + ' 个节点' : '空白'}</span>
+        ${multi ? '<span>含子流程</span>' : ''}
+        <span class="template-go">使用 →</span>
+      </div>
+    </button>`
+  }).join('')
+  $$('#templateGrid .template-card').forEach(card => {
+    card.onclick = () => {
+      const tpl = templates.find(t => t.id === card.dataset.template)
+      if (tpl) useFlowTemplate(tpl).catch(err => toast('创建模板失败：' + (err?.message || String(err))))
+    }
+  })
+  modal.hidden = false
+}
+
+function flowResolveTemplateAgent(value) {
+  if (typeof value !== 'string' || !value.startsWith('@slot')) return value || ''
+  const slot = Number(value.slice(5))
+  if (!Number.isFinite(slot) || !state.roster.length) return ''
+  return state.roster[Math.abs(Math.trunc(slot)) % state.roster.length].id
+}
+
+async function useFlowTemplate(tpl) {
+  if (state.flowRunning) return toast('工作流运行中，先停止或等它结束再创建模板')
+  const modal = $('#modalTemplates')
+  if (modal) modal.hidden = true
+  await saveFlowNow()
+
+  const created = []
+  const keyToId = {}
+  try {
+    for (const def of tpl.canvases) {
+      const r = await window.hub.flowCreate({ name: def.name || tpl.name })
+      if (!r?.ok || !r.canvas) throw new Error(r?.error || '创建画布失败')
+      created.push({ def, canvas: r.canvas })
+      keyToId[def.key] = r.canvas.id
+    }
+    for (const item of created) {
+      const nodes = (item.def.nodes || []).map(n => {
+        const node = JSON.parse(JSON.stringify(n))
+        node.agentId = flowResolveTemplateAgent(node.agentId)
+        if (typeof node.subflowId === 'string' && node.subflowId.startsWith('@canvas:')) {
+          node.subflowId = keyToId[node.subflowId.slice(8)] || ''
+        }
+        return node
+      })
+      const flow = normalizeFlow({
+        id: item.canvas.id,
+        name: item.def.name || tpl.name,
+        workspaceId: item.canvas.workspaceId,
+        nodes,
+        edges: item.def.edges || []
+      })
+      const saved = await window.hub.flowSave(flow)
+      if (!saved?.ok) throw new Error(saved?.error || '保存模板画布失败')
+    }
+
+    const openKey = tpl.openKey || 'main'
+    const targetId = keyToId[openKey] || created.find(i => i.def.key === openKey)?.canvas.id || created[0].canvas.id
+    await loadFlowLibrary(targetId)
+    openCanvas()
+    fitFlowView()
+    toast(tpl.canvases.length > 1
+      ? `已创建模板「${tpl.name}」（${tpl.canvases.length} 张画布）`
+      : `已从模板创建画布「${tpl.name}」`)
+  } catch (err) {
+    for (const item of created.slice().reverse()) {
+      try { await window.hub.flowDelete(item.canvas.id) } catch {}
+    }
+    try { await loadFlowLibrary() } catch {}
+    throw err
+  }
+}
+
+function flowSafeFileName(name) {
+  return String(name || '画布').replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, ' ').trim() || '画布'
+}
+
+function buildFlowExportObject() {
+  const f = flowData()
+  const runtime = new Set(['status', 'output', 'pass', 'error', 'attempts', 'elapsedMs', 'attempt', 'branchTarget', 'branchTitle', 'cascade'])
+  return {
+    format: 'agent-hub-flow',
+    version: 2,
+    name: f.name,
+    exportedAt: new Date().toISOString(),
+    nodes: f.nodes.map(n => {
+      const c = { ...n }
+      for (const k of runtime) delete c[k]
+      return c
+    }),
+    edges: f.edges
+  }
+}
+
+function downloadFlowJson(name, object) {
+  const blob = new Blob([JSON.stringify(object, null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = flowSafeFileName(name) + '.agenthub.json'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1500)
+}
+
+async function exportCurrentFlow() {
+  if (!state.flow?.id) return
+  if (!state.flowRunning) commitFlowEdit()
+  const obj = buildFlowExportObject()
+  const suggestedName = flowSafeFileName(obj.name)
+  if (window.hub?.flowExport) {
+    let r
+    try {
+      r = await window.hub.flowExport({ suggestedName, data: JSON.stringify(obj, null, 2) })
+    } catch (err) {
+      r = { ok: false, error: err?.message || String(err) }
+    }
+    if (r?.ok) return toast('已导出当前画布 JSON')
+    if (r?.canceled) return
+    return toast('导出失败：' + (r?.error || '未知错误'))
+  }
+  downloadFlowJson(obj.name, obj)
+  toast('已导出当前画布 JSON')
+}
+
+function triggerFlowImport() {
+  if (state.flowRunning) return toast('工作流运行中，先停止或等它结束再导入')
+  const input = $('#flowImportFile')
+  if (!input) return
+  input.value = ''
+  input.click()
+}
+
+async function flowCreateFromData(name, data) {
+  const r = await window.hub.flowCreate({ name: String(name || '').trim() || '导入的画布' })
+  if (!r?.ok || !r.canvas) throw new Error(r?.error || '创建画布失败')
+  const flow = normalizeFlow({
+    id: r.canvas.id,
+    name: r.canvas.name,
+    workspaceId: r.canvas.workspaceId,
+    nodes: data.nodes || [],
+    edges: data.edges || []
+  })
+  const saved = await window.hub.flowSave(flow)
+  if (!saved?.ok) {
+    try { await window.hub.flowDelete(r.canvas.id) } catch {}
+    throw new Error(saved?.error || '保存画布失败')
+  }
+  return r.canvas.id
+}
+
+async function importFlowObject(obj, fallbackName = '') {
+  if (state.flowRunning) return toast('工作流运行中，先停止或等它结束再导入')
+  if (!obj || !Array.isArray(obj.nodes)) throw new Error('JSON 里没有 nodes 数组，不像是一张画布')
+  const nodeIds = new Set()
+  const nodes = obj.nodes.map((raw, i) => {
+    if (!raw || raw.id === undefined || raw.id === null || String(raw.id) === '') throw new Error(`第 ${i + 1} 个节点缺少 id`)
+    const id = String(raw.id)
+    if (nodeIds.has(id)) throw new Error(`节点 id 重复：${id}`)
+    nodeIds.add(id)
+    const node = JSON.parse(JSON.stringify(raw))
+    node.id = id
+    flowNodeClear(node)
+    return node
+  })
+  const seenEdges = new Set()
+  const edges = []
+  for (const raw of Array.isArray(obj.edges) ? obj.edges : []) {
+    if (!raw) continue
+    const from = String(raw.from ?? '')
+    const to = String(raw.to ?? '')
+    if (!from || !to || from === to || !nodeIds.has(from) || !nodeIds.has(to)) continue
+    const key = from + '\u0000' + to
+    if (seenEdges.has(key)) continue
+    seenEdges.add(key)
+    edges.push({ from, to })
+  }
+  const name = String(obj.name || fallbackName || '导入的画布').trim() || '导入的画布'
+  const knownFlowIds = new Set((state.flows || []).map(f => f.id))
+  const missingSubs = nodes.filter(n => n.type === 'subflow' && n.subflowId && !knownFlowIds.has(n.subflowId)).map(n => n.title || '未命名子流程')
+
+  await saveFlowNow()
+  const targetId = await flowCreateFromData(name, { nodes, edges })
+  await loadFlowLibrary(targetId)
+  openCanvas()
+  fitFlowView()
+  toast(missingSubs.length
+    ? `已导入画布「${name}」；有子流程引用没找到：${missingSubs.join('、')}`
+    : `已导入画布「${name}」`)
+  return targetId
+}
+
+async function importFlowFile(file) {
+  if (state.flowRunning) return toast('工作流运行中，先停止或等它结束再导入')
+  let obj
+  try {
+    obj = JSON.parse(await file.text())
+  } catch {
+    throw new Error('不是合法的 JSON 文件')
+  }
+  const fallbackName = String(file.name || '')
+    .replace(/\.agenthub\.json$/i, '')
+    .replace(/\.json$/i, '')
+    .trim() || '导入的画布'
+  return importFlowObject(obj, fallbackName)
 }
 
 function startFlowDrag(e, el) {
+  if (state.flowRunning) return
   const node = state.flow.nodes.find(n => n.id === el.dataset.id)
   if (!node) return
+  commitFlowEdit()
   e.preventDefault()
-  el.style.zIndex = ++flowNodeZ
-  const sx = e.clientX, sy = e.clientY, ox = node.x, oy = node.y
+  const sx = e.clientX, sy = e.clientY
+  const zoom = state.flowView.zoom || 1
+  const originals = flowSelectedNodes().map(n => ({ n, x: n.x, y: n.y }))
+  if (!originals.length) return
+  const snapshot = captureFlowSnapshot()
+  let moved = false
   const move = (ev) => {
-    node.x = Math.max(0, Math.round(ox + ev.clientX - sx))
-    node.y = Math.max(0, Math.round(oy + ev.clientY - sy))
-    el.style.left = node.x + 'px'
-    el.style.top = node.y + 'px'
+    if (!moved) {
+      if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 3) return
+      moved = true
+      pushUndoSnapshot(snapshot)
+      el.style.zIndex = ++flowNodeZ
+    }
+    const dx = (ev.clientX - sx) / zoom
+    const dy = (ev.clientY - sy) / zoom
+    for (const o of originals) {
+      o.n.x = Math.round(o.x + dx)
+      o.n.y = Math.round(o.y + dy)
+      const dom = document.querySelector(`#flowNodes .fnode[data-id="${cssEsc(o.n.id)}"]`)
+      if (dom) {
+        dom.style.left = o.n.x + 'px'
+        dom.style.top = o.n.y + 'px'
+      }
+    }
     resizeFlowStage()
     drawFlowEdges()
   }
   const up = () => {
     document.removeEventListener('mousemove', move)
     document.removeEventListener('mouseup', up)
-    scheduleFlowSave()
+    if (moved) {
+      scheduleFlowSave()
+    } else if (!e.shiftKey && !e.ctrlKey && !e.metaKey && state.flowSelected.size > 1) {
+      flowSetSelection([el.dataset.id])
+    }
   }
   document.addEventListener('mousemove', move)
   document.addEventListener('mouseup', up)
@@ -1746,21 +2813,21 @@ function startFlowDrag(e, el) {
 
 function startFlowLink(e, el) {
   if (state.flowRunning) return toast('工作流运行中，先停止或等它结束再改')
+  commitFlowEdit()
   e.preventDefault()
   e.stopPropagation()
   const fromId = el.dataset.id
-  const stage = $('#flowStage'), temp = $('#flowTemp')
-  if (!stage || !temp) return
-  const sr = stage.getBoundingClientRect()
+  const temp = $('#flowTemp')
+  if (!temp) return
   const port = el.querySelector('.fport.out')
   if (!port) return
   const pr = port.getBoundingClientRect()
-  const x1 = pr.left + pr.width / 2 - sr.left
-  const y1 = pr.top + pr.height / 2 - sr.top
+  const start = flowClientToWorld(pr.left + pr.width / 2, pr.top + pr.height / 2)
+  const x1 = start.x, y1 = start.y
   const move = (ev) => {
-    const x2 = ev.clientX - sr.left, y2 = ev.clientY - sr.top
-    const dx = Math.max(30, Math.abs(x2 - x1) * 0.45)
-    temp.innerHTML = `<path class="ftemp" d="M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}"></path>`
+    const p = flowClientToWorld(ev.clientX, ev.clientY)
+    const dx = Math.max(30, Math.abs(p.x - x1) * 0.45)
+    temp.innerHTML = `<path class="ftemp" d="M ${x1} ${y1} C ${x1 + dx} ${y1}, ${p.x - dx} ${p.y}, ${p.x} ${p.y}"></path>`
   }
   const up = (ev) => {
     document.removeEventListener('mousemove', move)
@@ -1775,6 +2842,7 @@ function startFlowLink(e, el) {
       toast('这两个节点之间已经有通路了')
       return
     }
+    pushFlowUndo()
     state.flow.edges.push({ from: fromId, to: toId })
     const changed = invalidateEdgeChange(fromId, toId)
     drawFlowEdges()
@@ -1791,6 +2859,7 @@ function removeFlowEdge(idx) {
   if (state.flowRunning) return toast('工作流运行中，先停止或等它结束再改')
   const edge = state.flow.edges[idx]
   if (!edge) return
+  pushFlowUndo()
   state.flow.edges.splice(idx, 1)
   const changed = invalidateEdgeChange(edge.from, edge.to)
   drawFlowEdges()
@@ -2493,15 +3562,213 @@ function finalizeCurrentRun(status, error) {
   return run
 }
 
+function flowPanModifier(e) {
+  return e.button === 1 || (e.button === 0 && (state.flowSpaceHeld || e.altKey))
+}
+
+function flowStartPan(e) {
+  const scene = $('#flowScene')
+  if (!scene) return
+  e.preventDefault()
+  const sx = e.clientX, sy = e.clientY
+  const vx = state.flowView.x, vy = state.flowView.y, zoom = state.flowView.zoom
+  scene.classList.add('flow-panning')
+  scene.classList.remove('flow-pan-ready')
+  const end = () => {
+    document.removeEventListener('mousemove', move)
+    document.removeEventListener('mouseup', end)
+    window.removeEventListener('blur', end)
+    scene.classList.remove('flow-panning')
+    if (state.flowSpaceHeld) scene.classList.add('flow-pan-ready')
+    saveFlowViewNow()
+  }
+  const move = (ev) => {
+    setFlowView({ x: vx + (ev.clientX - sx), y: vy + (ev.clientY - sy), zoom })
+  }
+  document.addEventListener('mousemove', move)
+  document.addEventListener('mouseup', end)
+  window.addEventListener('blur', end)
+}
+
+function flowStartMarquee(e) {
+  const scene = $('#flowScene')
+  const marquee = $('#flowMarquee')
+  if (!scene) return
+  e.preventDefault()
+  const additive = e.shiftKey || e.ctrlKey || e.metaKey
+  const base = additive ? new Set(state.flowSelected) : new Set()
+  if (!additive) flowSetSelection([])
+  const sx = e.clientX, sy = e.clientY
+  const start = flowClientToWorld(sx, sy)
+  let moved = false
+  const end = () => {
+    document.removeEventListener('mousemove', move)
+    document.removeEventListener('mouseup', end)
+    window.removeEventListener('blur', end)
+    if (marquee) marquee.hidden = true
+    if (!moved && additive) flowSetSelection([...base])
+  }
+  const move = (ev) => {
+    const dx = ev.clientX - sx
+    const dy = ev.clientY - sy
+    if (!moved && Math.hypot(dx, dy) < 3) return
+    moved = true
+    const finish = flowClientToWorld(ev.clientX, ev.clientY)
+    const x1 = Math.min(start.x, finish.x), x2 = Math.max(start.x, finish.x)
+    const y1 = Math.min(start.y, finish.y), y2 = Math.max(start.y, finish.y)
+    if (marquee) {
+      const r = scene.getBoundingClientRect()
+      marquee.hidden = false
+      marquee.style.left = (Math.min(sx, ev.clientX) - r.left) + 'px'
+      marquee.style.top = (Math.min(sy, ev.clientY) - r.top) + 'px'
+      marquee.style.width = Math.abs(ev.clientX - sx) + 'px'
+      marquee.style.height = Math.abs(ev.clientY - sy) + 'px'
+    }
+    const hit = new Set(base)
+    for (const n of state.flow.nodes) {
+      const el = document.querySelector(`#flowNodes .fnode[data-id="${cssEsc(n.id)}"]`)
+      const w = el ? el.offsetWidth : 240
+      const h = el ? el.offsetHeight : 180
+      if (n.x < x2 && n.x + w > x1 && n.y < y2 && n.y + h > y1) hit.add(n.id)
+    }
+    flowSetSelection([...hit])
+  }
+  document.addEventListener('mousemove', move)
+  document.addEventListener('mouseup', end)
+  window.addEventListener('blur', end)
+}
+
+function flowAddMemberNodeAt(clientX, clientY, agentId) {
+  if (state.flowRunning) return toast('工作流运行中，先停止或等它结束再放入成员')
+  const agent = byId(agentId)
+  if (!agent) return toast('成员不存在')
+  const p = flowClientToWorld(clientX, clientY)
+  pushFlowUndo()
+  const node = makeFlowNode({
+    title: agent.name,
+    agentId: agent.id,
+    x: Math.round(p.x - 120),
+    y: Math.round(p.y - 70)
+  })
+  state.flow.nodes.push(node)
+  state.flowSelected = new Set([node.id])
+  renderFlowList()
+  if (state.flowOpen) renderCanvas()
+  updateFlowButtons()
+  scheduleFlowSave()
+  toast(`已把「${agent.name}」放进画布`)
+}
+
+function flowIsTextEntry(target) {
+  if (!target || !target.closest) return false
+  return !!target.closest('input, textarea, select, [contenteditable="true"], .fask-input, .fask-text')
+}
+
+function flowAnyModalOpen() {
+  return !!document.querySelector('.modal:not([hidden])')
+}
+
+function flowHandleCanvasKeydown(e) {
+  if (!state.flowOpen || flowAnyModalOpen() || e.isComposing) return
+  const target = e.target
+  const text = flowIsTextEntry(target)
+  if (e.code === 'Space' || e.key === ' ') {
+    if (text || (target.closest && target.closest('button, a, [role="button"]'))) return
+    e.preventDefault()
+    if (!state.flowSpaceHeld) {
+      state.flowSpaceHeld = true
+      const scene = $('#flowScene')
+      if (scene) scene.classList.add('flow-pan-ready')
+    }
+    return
+  }
+  if (text) return
+
+  if (e.key === 'Escape') {
+    if (state.flowSelected.size) {
+      e.preventDefault()
+      flowClearSelection()
+    }
+    return
+  }
+  if (e.key === 'Delete' || e.key === 'Backspace') {
+    if (state.flowSelected.size) {
+      e.preventDefault()
+      flowDeleteSelection()
+    }
+    return
+  }
+  if (e.shiftKey && (e.key === '1' || e.key === '!')) {
+    e.preventDefault()
+    fitFlowView()
+    return
+  }
+
+  const mod = e.ctrlKey || e.metaKey
+  if (!mod) return
+  const k = String(e.key || '').toLowerCase()
+  if (k === 'z') {
+    e.preventDefault()
+    if (e.shiftKey) redoFlowAction()
+    else undoFlowAction()
+    return
+  }
+  if (k === 'y') { e.preventDefault(); redoFlowAction(); return }
+  if (k === 'c') { e.preventDefault(); flowCopySelection(); return }
+  if (k === 'v') { e.preventDefault(); flowPasteClipboard(); return }
+  if (k === 'd') { e.preventDefault(); flowDuplicateSelection(); return }
+  if (k === 'a') { e.preventDefault(); flowSelectAll(); return }
+  if (k === 'l' && e.shiftKey) { e.preventDefault(); autoLayoutFlow(); return }
+  if (e.key === 'Enter') {
+    e.preventDefault()
+    if (!state.flowRunning) runFlowCanvas()
+    return
+  }
+  if (e.key === '0') { e.preventDefault(); resetFlowZoom(); return }
+  if (e.key === '=' || e.key === '+') { e.preventDefault(); zoomFlowBy(1.2); return }
+  if (e.key === '-' || e.key === '_') { e.preventDefault(); zoomFlowBy(1 / 1.2); return }
+}
+
+function flowHandleCanvasKeyup(e) {
+  if (e.code === 'Space' || e.key === ' ') {
+    state.flowSpaceHeld = false
+    const scene = $('#flowScene')
+    if (scene) scene.classList.remove('flow-pan-ready')
+  }
+}
+
+function flowClearSpacePan() {
+  state.flowSpaceHeld = false
+  const scene = $('#flowScene')
+  if (scene) scene.classList.remove('flow-pan-ready')
+}
+
 function bindFlowCanvas() {
   const nodes = $('#flowNodes')
   if (nodes) {
     nodes.addEventListener('mousedown', (e) => {
+      if (flowPanModifier(e)) return
+      if (e.button !== 0) return
       const el = e.target.closest('.fnode')
       if (!el) return
+      const id = el.dataset.id
       if (e.target.closest('.fport.out')) { startFlowLink(e, el); return }
-      if (e.target.closest('input,button,select,textarea')) return
-      if (e.target.closest('.fnode-head')) startFlowDrag(e, el)
+
+      const multi = e.shiftKey || e.ctrlKey || e.metaKey
+      const control = e.target.closest('input,button,select,textarea')
+      if (control) {
+        if (!multi && !state.flowSelected.has(id)) flowSetSelection([id])
+        return
+      }
+      if (multi) {
+        const next = new Set(state.flowSelected)
+        if (next.has(id)) next.delete(id)
+        else next.add(id)
+        flowSetSelection([...next])
+        return
+      }
+      if (!state.flowSelected.has(id)) flowSetSelection([id])
+      if (e.target.closest('.fnode-head') && !state.flowRunning) startFlowDrag(e, el)
     })
     nodes.addEventListener('click', (e) => {
       const runBtn = e.target.closest('.frun')
@@ -2527,9 +3794,17 @@ function bindFlowCanvas() {
       if (!el) return
       const n = state.flow.nodes.find(x => x.id === el.dataset.id)
       if (!n) return
-      if (e.target.classList.contains('fnode-title')) n.title = e.target.value
-      else if (e.target.classList.contains('fprompt')) n.prompt = e.target.value
+      if (e.target.classList.contains('fnode-title')) {
+        beginFlowEdit()
+        n.title = e.target.value
+      } else if (e.target.classList.contains('fprompt')) {
+        beginFlowEdit()
+        n.prompt = e.target.value
+      }
       scheduleFlowSave()
+    })
+    nodes.addEventListener('focusout', (e) => {
+      if (e.target.closest('input,textarea')) commitFlowEdit()
     })
     nodes.addEventListener('change', (e) => {
       const el = e.target.closest('.fnode')
@@ -2541,36 +3816,54 @@ function bindFlowCanvas() {
         if (s) s.textContent = flowAdvSummary(n)
       }
       if (e.target.classList.contains('fagent')) {
-        n.agentId = e.target.value
+        const v = e.target.value
+        if (n.agentId === v) return
+        pushFlowUndo()
+        n.agentId = v
         if (invalidateFlowFrom(n.id)) toast('成员已修改，相关节点结果已清空')
         scheduleFlowSave()
       } else if (e.target.classList.contains('ftype')) {
-        n.type = ['agent', 'branch', 'approval', 'subflow'].includes(e.target.value) ? e.target.value : 'agent'
+        const v = ['agent', 'branch', 'approval', 'subflow'].includes(e.target.value) ? e.target.value : 'agent'
+        if (n.type === v) return
+        pushFlowUndo()
+        n.type = v
         const changed = invalidateFlowFrom(n.id)
         if (state.flowOpen) renderCanvas()
         if (changed) toast('节点类型已修改，相关节点结果已清空')
         scheduleFlowSave()
       } else if (e.target.classList.contains('fbranchmode')) {
-        n.branchMode = e.target.value === 'manual' ? 'manual' : 'ai'
+        const v = e.target.value === 'manual' ? 'manual' : 'ai'
+        if (n.branchMode === v) return
+        pushFlowUndo()
+        n.branchMode = v
         const changed = invalidateFlowFrom(n.id)
         if (state.flowOpen) renderCanvas()
         if (changed) toast('判断方式已修改，相关节点结果已清空')
         scheduleFlowSave()
       } else if (e.target.classList.contains('fsubflow')) {
-        n.subflowId = e.target.value
+        const v = e.target.value
+        if (n.subflowId === v) return
+        pushFlowUndo()
+        n.subflowId = v
         const changed = invalidateFlowFrom(n.id)
         if (state.flowOpen) renderCanvas()
         if (changed) toast('子流程已修改，相关节点结果已清空')
         scheduleFlowSave()
       } else if (e.target.classList.contains('foutmode')) {
-        n.outputMode = ['full', 'summary', 'files', 'none'].includes(e.target.value) ? e.target.value : 'full'
+        const v = ['full', 'summary', 'files', 'none'].includes(e.target.value) ? e.target.value : 'full'
+        if (n.outputMode === v) return
+        pushFlowUndo()
+        n.outputMode = v
         if (invalidateFlowFrom(n.id)) toast('传给下游的内容已修改，相关节点结果已清空')
         scheduleFlowSave()
       } else if (e.target.classList.contains('fallowedit')) {
+        if (n.allowEdit === !!e.target.checked) return
+        pushFlowUndo()
         n.allowEdit = !!e.target.checked
         if (invalidateFlowFrom(n.id)) toast('人工确认设置已修改，相关节点结果已清空')
         scheduleFlowSave()
       } else if (e.target.classList.contains('fnode-title')) {
+        commitFlowEdit()
         const ids = new Set(flowDescendants(n.id))
         for (const src of flowBranchSourcesOf(n.id)) {
           for (const id of flowDescendants(src.id)) ids.add(id)
@@ -2580,27 +3873,40 @@ function bindFlowCanvas() {
         if (changed) toast('节点标题已修改，相关分支/下游结果已清空')
         scheduleFlowSave()
       } else if (e.target.classList.contains('fonerr')) {
-        n.onError = ['stop', 'retry', 'skip'].includes(e.target.value) ? e.target.value : 'stop'
+        const v = ['stop', 'retry', 'skip'].includes(e.target.value) ? e.target.value : 'stop'
+        if (n.onError === v) return
+        pushFlowUndo()
+        n.onError = v
         const retry = el.querySelector('.fretries')
         if (retry) retry.disabled = state.flowRunning || n.onError !== 'retry'
         summary()
         scheduleFlowSave()
       } else if (e.target.classList.contains('fretries')) {
-        n.retries = flowInt(e.target.value, 0, 10, 1)
+        const v = flowInt(e.target.value, 0, 10, 1)
+        if (n.retries === v) { e.target.value = String(n.retries); return }
+        pushFlowUndo()
+        n.retries = v
         e.target.value = String(n.retries)
         summary()
         scheduleFlowSave()
       } else if (e.target.classList.contains('ftimeout')) {
-        n.timeoutSec = flowInt(e.target.value, 0, 7200, 0)
+        const v = flowInt(e.target.value, 0, 7200, 0)
+        if (n.timeoutSec === v) { e.target.value = String(n.timeoutSec); return }
+        pushFlowUndo()
+        n.timeoutSec = v
         e.target.value = String(n.timeoutSec)
         summary()
         scheduleFlowSave()
       } else if (e.target.classList.contains('fmaxsteps')) {
-        n.maxSteps = flowInt(e.target.value, 0, 100, 0)
+        const v = flowInt(e.target.value, 0, 100, 0)
+        if (n.maxSteps === v) { e.target.value = String(n.maxSteps); return }
+        pushFlowUndo()
+        n.maxSteps = v
         e.target.value = String(n.maxSteps)
         summary()
         scheduleFlowSave()
       } else if (e.target.classList.contains('fprompt')) {
+        commitFlowEdit()
         if (invalidateFlowFrom(n.id)) toast('任务已修改，相关节点结果已清空')
         scheduleFlowSave()
       }
@@ -2614,6 +3920,51 @@ function bindFlowCanvas() {
       removeFlowEdge(Number(hit.dataset.edge))
     })
   }
+  const scene = $('#flowScene')
+  if (scene) {
+    scene.addEventListener('mousedown', (e) => {
+      if (e.target.closest('.flow-overlay')) return
+      if (flowPanModifier(e)) { flowStartPan(e); return }
+      if (e.button !== 0) return
+      if (e.target.closest('.fnode, .fedge-hit')) return
+      flowStartMarquee(e)
+    })
+    scene.addEventListener('wheel', (e) => {
+      if (!state.flowOpen) return
+      if (e.target.closest('.flow-overlay')) return
+      e.preventDefault()
+      if (e.ctrlKey || e.metaKey) {
+        zoomFlowAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0015))
+        return
+      }
+      let dx = e.deltaX || 0
+      let dy = e.deltaY || 0
+      if (e.shiftKey && !dx) { dx = dy; dy = 0 }
+      setFlowView({ x: state.flowView.x - dx, y: state.flowView.y - dy, zoom: state.flowView.zoom })
+    }, { passive: false })
+    scene.addEventListener('dragover', (e) => {
+      if (!state.flowDragAgent || state.flowRunning) return
+      if (e.target.closest('.flow-overlay')) return
+      e.preventDefault()
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+    })
+    scene.addEventListener('drop', (e) => {
+      if (!state.flowDragAgent || state.flowRunning) return
+      if (e.target.closest('.flow-overlay')) return
+      e.preventDefault()
+      const agentId = (e.dataTransfer && e.dataTransfer.getData('application/x-agenthub-agent')) || state.flowDragAgent
+      state.flowDragAgent = ''
+      scene.classList.remove('flow-drop-ready')
+      flowAddMemberNodeAt(e.clientX, e.clientY, agentId)
+    })
+  }
+  window.addEventListener('blur', () => {
+    flowClearSpacePan()
+    if (state.flowDragAgent) {
+      state.flowDragAgent = ''
+      if (scene) scene.classList.remove('flow-drop-ready')
+    }
+  })
   const runsList = $('#flowRunsList')
   if (runsList) {
     runsList.addEventListener('click', (e) => {
@@ -2754,6 +4105,78 @@ function bindUI() {
   $('#flowRunsBtn').onclick = () => toggleFlowRuns()
   $('#flowRunsClose').onclick = () => toggleFlowRuns(false)
   bindFlowCanvas()
+
+  // 画布 HUD
+  const hud = {
+    flowUndo: undoFlowAction,
+    flowRedo: redoFlowAction,
+    flowCopySel: flowCopySelection,
+    flowPaste: flowPasteClipboard,
+    flowDuplicate: flowDuplicateSelection,
+    flowDeleteSel: flowDeleteSelection,
+    flowAutoLayout: autoLayoutFlow,
+    flowZoomOut: () => zoomFlowBy(1 / 1.2),
+    flowZoomIn: () => zoomFlowBy(1.2),
+    flowZoomReset: resetFlowZoom,
+    flowFit: fitFlowView,
+    flowShortcuts: openShortcutsModal,
+    flowTemplates: openTemplatesModal,
+    flowImport: triggerFlowImport,
+    flowExport: exportCurrentFlow
+  }
+  for (const [id, fn] of Object.entries(hud)) {
+    const el = document.getElementById(id)
+    if (el) el.onclick = fn
+  }
+  $('#doImportFromTemplates').onclick = () => {
+    $('#modalTemplates').hidden = true
+    triggerFlowImport()
+  }
+  const importFile = $('#flowImportFile')
+  if (importFile) {
+    importFile.addEventListener('change', () => {
+      const file = importFile.files && importFile.files[0]
+      if (!file) return
+      importFlowFile(file).catch(err => toast('导入失败：' + (err?.message || String(err))))
+      importFile.value = ''
+    })
+  }
+
+  document.addEventListener('keydown', flowHandleCanvasKeydown, true)
+  document.addEventListener('keyup', flowHandleCanvasKeyup, true)
+  window.addEventListener('blur', flowClearSpacePan)
+
+  const memberList = $('#memberList')
+  if (memberList) {
+    memberList.addEventListener('dragstart', (e) => {
+      const item = e.target.closest('.member[data-id]')
+      if (!item || e.target.closest('.kill')) { e.preventDefault(); return }
+      if (state.flowRunning) {
+        e.preventDefault()
+        toast('工作流运行中，先停止或等它结束再拖入成员')
+        return
+      }
+      if (!state.flowOpen) {
+        e.preventDefault()
+        toast('先打开一张画布，再把成员拖进去')
+        return
+      }
+      const id = item.dataset.id
+      state.flowDragAgent = id
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'copy'
+        e.dataTransfer.setData('application/x-agenthub-agent', id)
+        e.dataTransfer.setData('text/plain', id)
+      }
+      const scene = $('#flowScene')
+      if (scene) scene.classList.add('flow-drop-ready')
+    })
+    memberList.addEventListener('dragend', () => {
+      state.flowDragAgent = ''
+      const scene = $('#flowScene')
+      if (scene) scene.classList.remove('flow-drop-ready')
+    })
+  }
 }
 
 function closeAllModals() {

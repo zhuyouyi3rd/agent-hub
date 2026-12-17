@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('hub', {
   flowList: () => ipcRenderer.invoke('hub:flowList'),
   flowGet: (id) => ipcRenderer.invoke('hub:flowGet', { id }),
   flowSave: (flow) => ipcRenderer.invoke('hub:flowSave', { flow }),
+  flowExport: (payload) => ipcRenderer.invoke('hub:flowExport', payload || {}),
   flowCreate: (payload) => ipcRenderer.invoke('hub:flowCreate', payload || {}),
   flowRename: (id, name) => ipcRenderer.invoke('hub:flowRename', { id, name }),
   flowDelete: (id) => ipcRenderer.invoke('hub:flowDelete', { id }),

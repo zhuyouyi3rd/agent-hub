@@ -60,7 +60,7 @@
         <button class="tb" id="flowRunsBtn" title="查看运行记录与节点日志">运行记录</button>
         <button class="tb" id="flowBack" title="回到对话">返回对话</button>
       </div>
-      <div id="flowHint">节点可以交给成员、做条件分支、人工确认，或调用另一个画布作为子流程。通路 = 上游产出传给下游；分支只走选中的一条；拖右侧圆点连线，点通路删除。子流程入口是「没有上游连线」的节点，出口是「没有下游连线」的节点，终端产出会合并返回。</div>
+      <div id="flowHint">节点可以交给成员、做条件分支、人工确认，或调用另一个画布作为子流程。滚轮平移、Ctrl+滚轮缩放、空白处拖拽框选；拖动节点标题栏可移动（多选时一起移动），成员列表可直接拖到画布。一键整理、模板库、JSON 导入导出和快捷键说明都在画布角落的工具条里。</div>
       <div id="flowAsk" hidden></div>
       <div id="flowScene">
         <div id="flowStage">
@@ -68,7 +68,34 @@
           <svg id="flowTemp"></svg>
           <div id="flowNodes"></div>
         </div>
+        <div id="flowTools" class="flow-overlay flow-tools">
+          <button class="flow-chip" id="flowTemplates" title="从模板创建一张新画布">模板库</button>
+          <button class="flow-chip" id="flowImport" title="导入画布 JSON">导入</button>
+          <button class="flow-chip" id="flowExport" title="导出当前画布 JSON">导出</button>
+          <button class="flow-chip" id="flowShortcuts" title="快捷键说明">快捷键</button>
+        </div>
+        <div id="flowEditBar" class="flow-overlay flow-editbar">
+          <button class="flow-btn flow-icon" id="flowUndo" title="撤销（Ctrl+Z）">↶</button>
+          <button class="flow-btn flow-icon" id="flowRedo" title="重做（Ctrl+Y / Ctrl+Shift+Z）">↷</button>
+          <span class="flow-sep"></span>
+          <button class="flow-btn" id="flowCopySel" title="复制选中的节点（Ctrl+C）">复制</button>
+          <button class="flow-btn" id="flowPaste" title="粘贴（Ctrl+V）">粘贴</button>
+          <button class="flow-btn" id="flowDuplicate" title="创建选中节点的副本（Ctrl+D）">副本</button>
+          <button class="flow-btn danger" id="flowDeleteSel" title="删除选中的节点（Delete）">删除</button>
+          <span class="flow-sep"></span>
+          <button class="flow-btn primary" id="flowAutoLayout" title="按通路顺序自动排版节点（Ctrl+Shift+L）">✨ 一键整理</button>
+          <span id="flowSelCount" class="flow-selcount" hidden></span>
+        </div>
+        <div id="flowViewBar" class="flow-overlay flow-viewbar">
+          <button class="flow-btn flow-icon" id="flowZoomOut" title="缩小（Ctrl+-）">−</button>
+          <button class="flow-btn flow-zoom" id="flowZoomReset" title="回到 100%（Ctrl+0）">100%</button>
+          <button class="flow-btn flow-icon" id="flowZoomIn" title="放大（Ctrl+=）">+</button>
+          <span class="flow-sep"></span>
+          <button class="flow-btn" id="flowFit" title="适应画布（Shift+1）">适应</button>
+        </div>
+        <div id="flowMarquee" class="flow-marquee" hidden></div>
       </div>
+      <input type="file" id="flowImportFile" accept=".json,application/json" hidden />
       <div id="flowRuns" hidden>
         <div class="fr-head">
           <span class="fr-title">运行记录</span>
@@ -238,6 +265,60 @@
       <button class="ghost" data-close>取消</button>
       <button class="primary danger" id="doEnableComputer">我明白风险，开启</button>
     </footer>
+  </div>
+</div>
+
+<div class="modal" id="modalTemplates" hidden>
+  <div class="sheet wide">
+    <header><span>画布模板库</span><button class="x" data-close>×</button></header>
+    <div class="body">
+      <p class="hint">选一个模板会新建画布并立刻打开；已有画布不会被改动。想做自己的模板，可在左栏复制一张画布。</p>
+      <div id="templateGrid" class="template-grid"></div>
+    </div>
+    <footer>
+      <button class="ghost" data-close>关闭</button>
+      <button class="primary" id="doImportFromTemplates">导入 JSON 新建画布</button>
+    </footer>
+  </div>
+</div>
+
+<div class="modal" id="modalShortcuts" hidden>
+  <div class="sheet wide">
+    <header><span>画布快捷键</span><button class="x" data-close>×</button></header>
+    <div class="body">
+      <div class="shortcut-cols">
+        <section>
+          <h3>编辑</h3>
+          <div class="shortcut-row"><span>撤销</span><kbd>Ctrl</kbd> + <kbd>Z</kbd></div>
+          <div class="shortcut-row"><span>重做</span><kbd>Ctrl</kbd> + <kbd>Y</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></div>
+          <div class="shortcut-row"><span>复制选中节点</span><kbd>Ctrl</kbd> + <kbd>C</kbd></div>
+          <div class="shortcut-row"><span>粘贴</span><kbd>Ctrl</kbd> + <kbd>V</kbd></div>
+          <div class="shortcut-row"><span>创建副本</span><kbd>Ctrl</kbd> + <kbd>D</kbd></div>
+          <div class="shortcut-row"><span>删除选中节点</span><kbd>Delete</kbd> / <kbd>Backspace</kbd></div>
+          <div class="shortcut-row"><span>全选节点</span><kbd>Ctrl</kbd> + <kbd>A</kbd></div>
+          <div class="shortcut-row"><span>取消选择</span><kbd>Esc</kbd></div>
+          <div class="shortcut-row"><span>一键整理</span><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>L</kbd></div>
+          <div class="shortcut-row"><span>运行工作流</span><kbd>Ctrl</kbd> + <kbd>Enter</kbd></div>
+        </section>
+        <section>
+          <h3>视图与画布</h3>
+          <div class="shortcut-row"><span>缩放</span><kbd>Ctrl</kbd> + 滚轮</div>
+          <div class="shortcut-row"><span>上下平移</span>滚轮</div>
+          <div class="shortcut-row"><span>左右平移</span><kbd>Shift</kbd> + 滚轮</div>
+          <div class="shortcut-row"><span>拖动平移</span>中键拖动 / <kbd>空格</kbd>+左键 / <kbd>Alt</kbd>+左键</div>
+          <div class="shortcut-row"><span>放大 / 缩小</span><kbd>Ctrl</kbd> + <kbd>=</kbd> / <kbd>-</kbd></div>
+          <div class="shortcut-row"><span>回到 100%</span><kbd>Ctrl</kbd> + <kbd>0</kbd></div>
+          <div class="shortcut-row"><span>适应画布</span><kbd>Shift</kbd> + <kbd>1</kbd></div>
+          <h3>选择</h3>
+          <div class="shortcut-row"><span>多选 / 取消某个</span><kbd>Shift</kbd> 或 <kbd>Ctrl</kbd> + 点击节点</div>
+          <div class="shortcut-row"><span>框选</span>在空白处按住左键拖拽</div>
+          <div class="shortcut-row"><span>移动节点</span>拖动节点标题栏，多选时一起移动</div>
+          <div class="shortcut-row"><span>从成员列表加入</span>把成员拖到画布上</div>
+        </section>
+      </div>
+      <p class="hint">在输入框里输入时，这些按键优先用于文字编辑；中键、空格和 Alt 拖动都只在画布区域生效。</p>
+    </div>
+    <footer><button class="primary" data-close>知道了</button></footer>
   </div>
 </div>
 

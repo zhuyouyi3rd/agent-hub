@@ -288,6 +288,22 @@ function registerIpc() {
     }
   })
 
+  ipcMain.handle('hub:flowExport', async (e, { suggestedName, data } = {}) => {
+    try {
+      const owner = BrowserWindow.fromWebContents(e.sender) || win
+      const result = await dialog.showSaveDialog(owner, {
+        title: '导出画布 JSON',
+        defaultPath: path.join(app.getPath('downloads'), String(suggestedName || '画布') + '.agenthub.json'),
+        filters: [{ name: 'Agent Hub 画布', extensions: ['json'] }]
+      })
+      if (result.canceled || !result.filePath) return { ok: false, canceled: true }
+      await fs.promises.writeFile(result.filePath, String(data ?? ''), 'utf8')
+      return { ok: true, path: result.filePath }
+    } catch (err) {
+      return { ok: false, error: err.message }
+    }
+  })
+
   ipcMain.handle('hub:flowCreate', (_e, { name, templateId } = {}) => {
     try {
       let data = { nodes: [], edges: [] }
