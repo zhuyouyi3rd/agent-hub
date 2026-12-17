@@ -67,9 +67,9 @@ git reset --hard origin/main
 
 > **已知环境限制**：在当前 DSH 沙箱（workspace-write）里，本仓库的 `.git` 目录不可写，`git add` / `git commit` / `git fetch` 会报 `Permission denied`（无法创建 `index.lock`）。这不是仓库故障。推送脚本直接读工作区文件、以远端 HEAD 为基准，不依赖对 `.git` 的写入，照常按上面的流程推即可；不要为此改用 `git push`，也不要尝试提权或改 `.git` 的权限。
 
-### 网络正常时
+### 网络正常且 `.git` 可写时
 
-`git push` 直接可用的话也可以走常规流程，前提是本地不落后远端：
+当环境能直接访问 github.com、沙箱也允许写 `.git` 时，也可以走常规流程，前提是本地不落后远端：
 
 ```powershell
 git add -A
@@ -83,6 +83,7 @@ git push origin main
 - **不得把密钥和运行产物推上仓库**：`config.json`、`.env`、`*.bak`、`backup/`、`release/`、截图输出等一律不入库；`.gitignore` 的改动要慎重。上传前用 `git status --short` 过一眼。
 - **不得强推**（`--force` / force ref update），远端是唯一的协作历史。
 - **不要使用 `app/scripts/push-via-api.js`**：它把基线 `BASE_SHA` 写死在第一个提交上，已作废，只用 `push-via-gh.ps1`。
+- **`push-via-gh.ps1` 保持纯 ASCII**：PowerShell 5.1 会把无 BOM 的 UTF-8 当 ANSI 读，脚本里出现中文（包括注释）会直接解析失败。需要加说明就写英文注释；改完用上面的命令实测一次，不要再补 BOM 的老路。
 - 提交信息不要写「update」「fix bug」这类空话；写清这次迭代改了什么。
 
 ## 每次迭代的检查清单

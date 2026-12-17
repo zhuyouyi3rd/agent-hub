@@ -1,5 +1,4 @@
-docs: 新增 AGENTS.md，约定每次迭代必须推送仓库
+docs: 补充推送约定细节
 
-- 新增 AGENTS.md：迭代推送铁律、推送流程、检查清单与禁止事项
-- push-via-gh.ps1 同步未跟踪但未忽略的文件（无需 git add），改为纯 ASCII 且以脚本位置定位仓库根
-- README 开发节加上约定入口
+- push-via-gh.ps1 保持纯 ASCII，PS 5.1 对无 BOM 的 UTF-8 会解析失败
+- 常规 git 推送流程补充前提：能访问 github.com 且可写 .git
