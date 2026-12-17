@@ -1,4 +1,4 @@
-﻿'use strict'
+'use strict'
 const { app } = require('electron')
 const fs = require('fs')
 const path = require('path')
@@ -12,7 +12,11 @@ const DEFAULTS = {
       name: '演示模式（不联网）',
       baseUrl: 'mock://demo',
       apiKey: '',
-      models: ['demo']
+      models: ['demo'],
+      inputPrice: 0,
+      outputPrice: 0,
+      imagePrice: 0,
+      modelPrices: {}
     }
   ],
   agents: [

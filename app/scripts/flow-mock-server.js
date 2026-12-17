@@ -94,7 +94,8 @@ http.createServer((req, res) => {
     const out = {
       id: 'flowtest-' + (++seq),
       object: 'chat.completion',
-      choices: [{ index: 0, message, finish_reason: message.tool_calls ? 'tool_calls' : 'stop' }]
+      choices: [{ index: 0, message, finish_reason: message.tool_calls ? 'tool_calls' : 'stop' }],
+      usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 }
     }
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
     res.end(JSON.stringify(out))

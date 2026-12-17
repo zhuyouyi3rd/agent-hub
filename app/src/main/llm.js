@@ -13,7 +13,7 @@ const TIMEOUT_MS = 180_000
 
 let mockSeq = 0
 
-async function mockChat({ messages }) {
+async function mockChatRaw({ messages }) {
   const toolMsgs = messages.filter(m => m.role === 'tool')
   const userMsgs = messages.filter(m => m.role === 'user')
   const lastUser = String(userMsgs[userMsgs.length - 1]?.content || '')
@@ -58,6 +58,22 @@ async function mockChat({ messages }) {
   return {
     role: 'assistant',
     content: `搞定 ${adjusted}\n\n产出：notes/plan.md。你可以在左侧点「存档」留一个回滚点。`
+  }
+}
+
+async function mockChat(params) {
+  const msg = await mockChatRaw(params)
+  // 演示模式没有真实 usage，给一个粗略估算，方便界面看到 token / 费用统计
+  const prompt = Math.max(1, Math.ceil(JSON.stringify(params.messages || []).length / 4))
+  const completion = Math.max(1, Math.ceil(JSON.stringify(msg).length / 4))
+  return {
+    ...msg,
+    usage: {
+      prompt_tokens: prompt,
+      completion_tokens: completion,
+      total_tokens: prompt + completion,
+      estimated: true
+    }
   }
 }
 
@@ -132,7 +148,8 @@ async function chat({ baseUrl, apiKey, model, messages, tools, temperature, enab
     return {
       role: 'assistant',
       content: msg.content || '',
-      ...(msg.tool_calls && msg.tool_calls.length ? { tool_calls: msg.tool_calls } : {})
+      ...(msg.tool_calls && msg.tool_calls.length ? { tool_calls: msg.tool_calls } : {}),
+      ...(json.usage && typeof json.usage === 'object' ? { usage: json.usage } : {})
     }
   } finally {
     clearTimeout(timer)

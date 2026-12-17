@@ -18,6 +18,7 @@
 const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
+const metering = require('./metering')
 
 const FLOW_MAX_PARALLEL = 4
 const FLOW_MAX_DEPTH = 10
@@ -58,6 +59,40 @@ class FlowEngine {
     if (type === 'agent') return true
     if (type === 'branch') return (node.branchMode === 'manual' ? 'manual' : 'ai') === 'ai'
     return false
+  }
+
+  makeNodeScope(node) {
+    const maxCost = Number(node?.maxCost)
+    return {
+      nodeId: node?.id || '',
+      title: node?.title || '',
+      usage: metering.emptyUsage(),
+      limits: {
+        maxCalls: clampInt(node?.maxCalls, 0, 1000000, 0),
+        maxTokens: clampInt(node?.maxTokens, 0, 1e12, 0),
+        maxCost: Number.isFinite(maxCost) && maxCost > 0 ? maxCost : 0
+      },
+      logs: [],
+      attempt: 0
+    }
+  }
+
+  nodeProvider(node, agent) {
+    if (node?.providerId) {
+      const list = Array.isArray(this.rt?.cfg?.providers) ? this.rt.cfg.providers : []
+      return list.find(p => p.id === node.providerId) || null
+    }
+    return this.rt.provider(agent)
+  }
+
+  nodeModel(node, prov, agent) {
+    if (node?.model) return node.model
+    if (node?.providerId) return (prov?.models && prov.models[0]) || ''
+    return agent?.model || (prov?.models && prov.models[0]) || ''
+  }
+
+  nodePermissionCap(node, inv) {
+    return metering.stricter(inv?.permissionCap, node?.permission) || ''
   }
 
   /** 拓扑排序；有环返回 null（只用它校验，不按它执行） */
@@ -216,6 +251,8 @@ class FlowEngine {
       resume: !!opts.resume,
       onlyNodeId: opts.onlyNodeId || '',
       topLevel: !!opts.topLevel,
+      permissionCap: opts.permissionCap || '',
+      budgets: Array.isArray(opts.budgets) ? [...opts.budgets] : [],
       abort: false,
       abortReason: '',
       agents: new Set(),
@@ -573,22 +610,46 @@ class FlowEngine {
     const onError = ['stop', 'retry', 'skip'].includes(node.onError) ? node.onError : 'stop'
     const retries = clampInt(node.retries, 0, 10, 1)
     const startedAt = Date.now()
+    const scope = this.makeNodeScope(node)
     let attempts = 0
     let lastError = ''
 
+    const stoppedResult = (res = null) => {
+      const elapsedMs = Date.now() - startedAt
+      const stopError = inv.abortReason === 'error' ? '因其他节点失败而停止' : '运行已停止'
+      if (attempts > 0) {
+        inv.emitNode({
+          type: 'flow_node', nodeId: node.id, status: 'stopped', attempt: attempts, agentId,
+          attempts, elapsedMs, error: stopError,
+          children: res?.children || undefined,
+          childrenFlowName: res?.childrenFlowName || undefined,
+          usage: scope.usage, logs: scope.logs
+        })
+      }
+      return {
+        status: 'stopped', attempts, elapsedMs, error: stopError,
+        children: res?.children, childrenFlowName: res?.childrenFlowName,
+        usage: scope.usage, logs: scope.logs
+      }
+    }
+
     while (true) {
-      if (inv.abort) return { status: 'stopped' }
+      if (inv.abort) return stoppedResult()
       attempts++
-      inv.emitNode({ type: 'flow_node', nodeId: node.id, status: 'running', attempt: attempts, agentId })
+      scope.attempt = attempts
+      inv.emitNode({
+        type: 'flow_node', nodeId: node.id, status: 'running', attempt: attempts, agentId,
+        usage: scope.usage, logs: scope.logs
+      })
 
       let res
       try {
-        res = await this.runNodeOnce(node, env)
+        res = await this.runNodeOnce(node, env, scope)
       } catch (err) {
         res = { status: 'error', error: err?.message || String(err), retryable: true }
       }
 
-      if (inv.abort) return { status: 'stopped' }
+      if (inv.abort) return stoppedResult(res)
       if (res.status === 'done') {
         const elapsedMs = Date.now() - startedAt
         inv.emitNode({
@@ -599,18 +660,20 @@ class FlowEngine {
           branchTitle: String(res.branchTitle || ''),
           children: res.children || undefined,
           childrenFlowName: res.childrenFlowName || undefined,
-          attempts, elapsedMs, agentId
+          attempts, elapsedMs, agentId,
+          usage: scope.usage, logs: scope.logs
         })
-        return { ...res, attempts, elapsedMs }
+        return { ...res, attempts, elapsedMs, usage: scope.usage, logs: scope.logs }
       }
-      if (res.status === 'stopped') return { status: 'stopped', attempts, elapsedMs: Date.now() - startedAt }
+      if (res.status === 'stopped') return stoppedResult(res)
 
       lastError = res.error || '节点执行失败'
       const canRetry = res.retryable !== false
       if (onError === 'retry' && attempts <= retries && canRetry) {
         inv.emitNode({
           type: 'flow_node', nodeId: node.id, status: 'retry', attempt: attempts,
-          error: lastError, attempts, elapsedMs: Date.now() - startedAt, agentId
+          error: lastError, attempts, elapsedMs: Date.now() - startedAt, agentId,
+          usage: scope.usage, logs: scope.logs
         })
         await sleep(400)
         continue
@@ -621,41 +684,65 @@ class FlowEngine {
           type: 'flow_node', nodeId: node.id, status: 'skipped', error: lastError,
           children: res.children || undefined,
           childrenFlowName: res.childrenFlowName || undefined,
-          attempts, elapsedMs, agentId
+          attempts, elapsedMs, agentId,
+          usage: scope.usage, logs: scope.logs
         })
-        return { status: 'skipped', error: lastError, children: res.children, childrenFlowName: res.childrenFlowName, attempts, elapsedMs }
+        return {
+          status: 'skipped', error: lastError, children: res.children, childrenFlowName: res.childrenFlowName,
+          attempts, elapsedMs, usage: scope.usage, logs: scope.logs
+        }
       }
       const elapsedMs = Date.now() - startedAt
       inv.emitNode({
         type: 'flow_node', nodeId: node.id, status: 'error', error: lastError,
         children: res.children || undefined,
         childrenFlowName: res.childrenFlowName || undefined,
-        attempts, elapsedMs, agentId
+        attempts, elapsedMs, agentId,
+        usage: scope.usage, logs: scope.logs
       })
-      return { status: 'error', error: lastError, children: res.children, childrenFlowName: res.childrenFlowName, attempts, elapsedMs }
+      return {
+        status: 'error', error: lastError, children: res.children, childrenFlowName: res.childrenFlowName,
+        attempts, elapsedMs, usage: scope.usage, logs: scope.logs
+      }
     }
   }
 
-  async runNodeOnce(node, env) {
+  async runNodeOnce(node, env, scope) {
     const type = this.nodeType(node)
-    if (type === 'branch') return this.runBranchNode(node, env)
+    if (type === 'branch') return this.runBranchNode(node, env, scope)
     if (type === 'approval') return this.runApprovalNode(node, env)
-    if (type === 'subflow') return this.runSubflowNode(node, env)
-    return this.runAgentNode(node, env)
+    if (type === 'subflow') return this.runSubflowNode(node, env, scope)
+    return this.runAgentNode(node, env, scope)
   }
 
-  async runAgentNode(node, env) {
+  async runAgentNode(node, env, scope) {
     const agent = node.agentId ? this.rt.agents.get(node.agentId) : null
     if (!agent) return { status: 'error', error: '这个节点没有指定成员', retryable: false }
-    const prov = this.rt.provider(agent)
-    if (!prov || !String(prov.baseUrl || '').trim()) {
-      return { status: 'error', error: `成员「${agent.name}」没有可用的 API 通道`, retryable: false }
+    const prov = this.nodeProvider(node, agent)
+    if (!prov) {
+      return {
+        status: 'error',
+        error: node.providerId ? '节点指定的 API 通道不存在，请重新选择' : `成员「${agent.name}」没有可用的 API 通道`,
+        retryable: false
+      }
+    }
+    if (!String(prov.baseUrl || '').trim()) {
+      return { status: 'error', error: `通道「${prov.name || '未命名'}」缺少 API 地址`, retryable: false }
+    }
+    if (!this.nodeModel(node, prov, agent)) {
+      return { status: 'error', error: '这个节点没有可用的模型，请在节点或成员里填一个模型名', retryable: false }
     }
     const task = this.buildAgentTask(node, env)
     const run = await this.runAgentTask(env.inv, agent, task, {
       timeoutSec: clampInt(node.timeoutSec, 0, 7200, 0),
       maxSteps: clampInt(node.maxSteps, 0, 100, 0),
-      origin: `工作流 · ${node.title || '节点'}`
+      origin: `工作流 · ${node.title || '节点'}`,
+      providerId: node.providerId || '',
+      model: node.model || '',
+      permissionCap: this.nodePermissionCap(node, env.inv),
+      budgets: [...(env.inv.budgets || []), scope],
+      logs: scope.logs,
+      attempt: scope.attempt
     })
     if (run.status !== 'done') return run
     return {
@@ -665,7 +752,7 @@ class FlowEngine {
     }
   }
 
-  async runBranchNode(node, env) {
+  async runBranchNode(node, env, scope) {
     const targets = env.outgoingTargets || []
     if (!targets.length) return { status: 'error', error: '分支节点没有出口', retryable: false }
     const titles = targets.map(t => String(t.title || '').trim())
@@ -716,16 +803,32 @@ class FlowEngine {
 
     const agent = node.agentId ? this.rt.agents.get(node.agentId) : null
     if (!agent) return { status: 'error', error: '分支节点没有指定成员', retryable: false }
-    const prov = this.rt.provider(agent)
-    if (!prov || !String(prov.baseUrl || '').trim()) {
-      return { status: 'error', error: `成员「${agent.name}」没有可用的 API 通道`, retryable: false }
+    const prov = this.nodeProvider(node, agent)
+    if (!prov) {
+      return {
+        status: 'error',
+        error: node.providerId ? '节点指定的 API 通道不存在，请重新选择' : `成员「${agent.name}」没有可用的 API 通道`,
+        retryable: false
+      }
+    }
+    if (!String(prov.baseUrl || '').trim()) {
+      return { status: 'error', error: `通道「${prov.name || '未命名'}」缺少 API 地址`, retryable: false }
+    }
+    if (!this.nodeModel(node, prov, agent)) {
+      return { status: 'error', error: '这个节点没有可用的模型，请在节点或成员里填一个模型名', retryable: false }
     }
     const options = targets.map((t, i) => ({ id: t.id, title: titles[i] }))
     const task = this.buildBranchTask(node, env, titles)
     const run = await this.runAgentTask(env.inv, agent, task, {
       timeoutSec: clampInt(node.timeoutSec, 0, 7200, 0),
       maxSteps: clampInt(node.maxSteps, 0, 100, 0),
-      origin: `工作流分支 · ${node.title || '节点'}`
+      origin: `工作流分支 · ${node.title || '节点'}`,
+      providerId: node.providerId || '',
+      model: node.model || '',
+      permissionCap: this.nodePermissionCap(node, env.inv),
+      budgets: [...(env.inv.budgets || []), scope],
+      logs: scope.logs,
+      attempt: scope.attempt
     })
     if (run.status !== 'done') return run
     const chosen = this.parseBranchChoice(run.answer, options)
@@ -766,7 +869,7 @@ class FlowEngine {
     }
   }
 
-  async runSubflowNode(node, env) {
+  async runSubflowNode(node, env, scope) {
     const inv = env.inv
     const subflowId = String(node.subflowId || '')
     if (!subflowId) return { status: 'error', error: '没有选择子流程', retryable: false }
@@ -793,7 +896,9 @@ class FlowEngine {
       callStack: [...inv.callStack, subflowId],
       initialInput: this.buildSubflowInput(node, env),
       parent: inv,
-      topLevel: false
+      topLevel: false,
+      permissionCap: this.nodePermissionCap(node, inv),
+      budgets: [...(inv.budgets || []), scope]
     }, inv)
     const collector = this.makeChildCollector(childFlow)
     childInv.emitNode = (ev) => this.collectChildEvent(collector, ev)
@@ -884,9 +989,18 @@ class FlowEngine {
     let settled = false
     let timer = null
     let runError = ''
+    agent._limitError = ''
     inv.agents.add(agent)
     try {
-      const p = this.rt.run(agent, text, { origin: opts.origin || '工作流' })
+      const p = this.rt.run(agent, text, {
+        origin: opts.origin || '工作流',
+        overrides: { providerId: opts.providerId || '', model: opts.model || '' },
+        permissionCap: opts.permissionCap || '',
+        budgets: Array.isArray(opts.budgets) ? opts.budgets : [],
+        logs: opts.logs || null,
+        attempt: opts.attempt || 1,
+        flow: true
+      })
       if (timeoutSec > 0) {
         timer = setTimeout(() => {
           if (settled) return
@@ -907,6 +1021,7 @@ class FlowEngine {
     if (inv.abort) return { status: 'stopped' }
     if (timedOut) return { status: 'error', error: `节点超时（${timeoutSec} 秒）`, retryable: true }
     if (agent._killed) return { status: 'error', error: '成员被手动停止', retryable: false }
+    if (agent._limitError) return { status: 'error', error: agent._limitError, retryable: false, limitHit: true }
     if (runError) return { status: 'error', error: runError, retryable: true }
     if (agent._lastRunError) return { status: 'error', error: `执行出错：${agent._lastRunError}`, retryable: true }
     if (agent._maxStepsHit) {
@@ -1151,7 +1266,9 @@ class FlowEngine {
         branchTarget: '',
         branchTitle: '',
         children: null,
-        childrenFlowName: ''
+        childrenFlowName: '',
+        usage: metering.emptyUsage(),
+        logs: []
       })
       order.push(n.id)
     }
@@ -1162,6 +1279,8 @@ class FlowEngine {
     const c = collector.map.get(ev.nodeId)
     if (!c) return
     if (ev.agentId) c.agentId = ev.agentId
+    if (ev.usage) c.usage = ev.usage
+    if (Array.isArray(ev.logs)) c.logs = ev.logs
     if (ev.status === 'running') {
       c.status = 'running'
       c.attempts = Math.max(c.attempts || 0, Number(ev.attempt) || 1)
@@ -1192,6 +1311,14 @@ class FlowEngine {
       c.status = 'skipped'
       c.output = ''
       c.error = String(ev.error || '')
+      c.attempts = Number(ev.attempts) || c.attempts || 0
+      c.elapsedMs = Number(ev.elapsedMs) || 0
+      c.children = ev.children || null
+      c.childrenFlowName = String(ev.childrenFlowName || '')
+    } else if (ev.status === 'stopped') {
+      c.status = 'stopped'
+      c.output = ''
+      c.error = String(ev.error || '运行已停止')
       c.attempts = Number(ev.attempts) || c.attempts || 0
       c.elapsedMs = Number(ev.elapsedMs) || 0
       c.children = ev.children || null

@@ -1108,10 +1108,12 @@ const flowInt = (v, min, max, fallback) => {
 }
 const FLOW_ON_ERROR = { stop: '停止', retry: '重试', skip: '跳过' }
 const FLOW_RUN_STATUS = { running: '运行中', done: '完成', error: '失败', stopped: '已停止' }
-const FLOW_NODE_STATUS = { idle: '未执行', running: '运行中', done: '完成', error: '失败', skipped: '已跳过' }
+const FLOW_NODE_STATUS = { idle: '未执行', running: '运行中', done: '完成', error: '失败', skipped: '已跳过', stopped: '已停止' }
 const FLOW_NODE_TYPE = { agent: '成员任务', branch: '条件分支', approval: '人工确认', subflow: '子流程' }
 const FLOW_BRANCH_MODE = { ai: 'AI 判断', manual: '手动选择' }
 const FLOW_OUTPUT_MODE = { full: '完整产出', summary: '仅摘要', files: '仅文件', none: '不传' }
+const FLOW_PERMISSION = { read: '只读', standard: '标准', full: '放开' }
+const FLOW_PERMISSION_RANK = { read: 0, standard: 1, full: 2 }
 let flowSaveTimer = null
 let flowRunSaveTimer = null
 let flowNodeZ = 10
@@ -1437,13 +1439,16 @@ function normalizeFlow(raw) {
   const nodes = Array.isArray(raw?.nodes) ? raw.nodes.filter(n => n && n.id).map(n => {
     const status = n.status === 'running'
       ? 'idle'
-      : (['idle', 'done', 'error', 'skipped'].includes(n.status) ? n.status : 'idle')
+      : (['idle', 'done', 'error', 'skipped', 'stopped'].includes(n.status) ? n.status : 'idle')
     const type = ['agent', 'branch', 'approval', 'subflow'].includes(n.type) ? n.type : 'agent'
     return {
       id: String(n.id),
       title: String(n.title || ''),
       prompt: String(n.prompt || ''),
       agentId: String(n.agentId || ''),
+      providerId: String(n.providerId || ''),
+      model: String(n.model || ''),
+      permission: FLOW_PERMISSION[n.permission] ? n.permission : '',
       type,
       branchMode: n.branchMode === 'manual' ? 'manual' : 'ai',
       subflowId: String(n.subflowId || ''),
@@ -1464,7 +1469,10 @@ function normalizeFlow(raw) {
       onError: ['stop', 'retry', 'skip'].includes(n.onError) ? n.onError : 'stop',
       retries: flowInt(n.retries, 0, 10, 1),
       timeoutSec: flowInt(n.timeoutSec, 0, 7200, 0),
-      maxSteps: flowInt(n.maxSteps, 0, 100, 0)
+      maxSteps: flowInt(n.maxSteps, 0, 100, 0),
+      maxCalls: flowInt(n.maxCalls, 0, 1000000, 0),
+      maxTokens: flowInt(n.maxTokens, 0, 1e12, 0),
+      maxCost: Number.isFinite(+n.maxCost) && +n.maxCost > 0 ? +n.maxCost : 0
     }
   }) : []
   const ids = new Set(nodes.map(n => n.id))
@@ -1490,6 +1498,9 @@ function flowData() {
       title: n.title,
       prompt: n.prompt,
       agentId: n.agentId,
+      providerId: n.providerId || '',
+      model: n.model || '',
+      permission: FLOW_PERMISSION[n.permission] ? n.permission : '',
       type: n.type || 'agent',
       branchMode: n.branchMode === 'manual' ? 'manual' : 'ai',
       subflowId: n.subflowId || '',
@@ -1509,7 +1520,10 @@ function flowData() {
       onError: n.onError || 'stop',
       retries: Number.isFinite(+n.retries) ? +n.retries : 1,
       timeoutSec: Number.isFinite(+n.timeoutSec) ? +n.timeoutSec : 0,
-      maxSteps: Number.isFinite(+n.maxSteps) ? +n.maxSteps : 0
+      maxSteps: Number.isFinite(+n.maxSteps) ? +n.maxSteps : 0,
+      maxCalls: Number.isFinite(+n.maxCalls) ? +n.maxCalls : 0,
+      maxTokens: Number.isFinite(+n.maxTokens) ? +n.maxTokens : 0,
+      maxCost: Number.isFinite(+n.maxCost) ? +n.maxCost : 0
     })),
     edges: state.flow.edges.map(e => ({ from: e.from, to: e.to }))
   }
@@ -1843,6 +1857,89 @@ function flowOutText(n) {
   return n.output || ''
 }
 
+function fmtTokenCount(v) {
+  const n = Math.max(0, Number(v) || 0)
+  if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B'
+  if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M'
+  if (n >= 1000) return (n / 1000).toFixed(1) + 'k'
+  return String(Math.round(n))
+}
+
+function fmtCost(v) {
+  const n = Math.max(0, Number(v) || 0)
+  if (!n) return '¥0'
+  if (n < 0.0001) return '¥' + n.toFixed(6)
+  if (n < 0.01) return '¥' + n.toFixed(4)
+  return '¥' + n.toFixed(2)
+}
+
+function fmtUsageShort(u) {
+  if (!u) return ''
+  const parts = []
+  if (u.llmCalls) parts.push(`模型 ${u.llmCalls} 次`)
+  if (u.imageCalls) parts.push(`绘图 ${u.imageCalls} 张`)
+  if (u.totalTokens) parts.push(`${fmtTokenCount(u.totalTokens)} tokens`)
+  if (u.cost) parts.push(fmtCost(u.cost))
+  if (u.missingUsage) parts.push('未返回 usage')
+  if (u.estimated) parts.push('估算')
+  if (u.priceMissing) parts.push('未配置单价')
+  return parts.join(' · ')
+}
+
+function flowProviderList() {
+  return Array.isArray(state.cfg?.providers) ? state.cfg.providers : []
+}
+
+function flowAgentCfg(agentId) {
+  return (Array.isArray(state.cfg?.agents) ? state.cfg.agents : []).find(a => a.id === agentId) || null
+}
+
+function flowProviderForNode(n) {
+  const providers = flowProviderList()
+  if (n.providerId) return providers.find(p => p.id === n.providerId) || null
+  const agent = flowAgentCfg(n.agentId)
+  return providers.find(p => p.id === agent?.providerId) || null
+}
+
+function flowCostSummary(n) {
+  const type = ['agent', 'branch', 'approval', 'subflow'].includes(n.type) ? n.type : 'agent'
+  const usesModel = type === 'agent' || (type === 'branch' && n.branchMode !== 'manual')
+  const usesPermission = usesModel || type === 'subflow'
+  const parts = []
+  if (usesPermission) {
+    if (type === 'subflow') {
+      parts.push(n.permission ? '权限上限 ' + FLOW_PERMISSION[n.permission] : '权限上限不收紧')
+    } else {
+      const agent = flowAgentCfg(n.agentId)
+      const basePerm = FLOW_PERMISSION[agent?.permission] ? agent.permission : 'standard'
+      if (agent && n.permission && FLOW_PERMISSION_RANK[n.permission] > FLOW_PERMISSION_RANK[basePerm]) {
+        parts.push('权限 ' + FLOW_PERMISSION[basePerm] + '（成员限制）')
+      } else if (n.permission) {
+        parts.push('权限 ' + FLOW_PERMISSION[n.permission])
+      } else {
+        parts.push('权限跟随成员')
+      }
+    }
+  }
+  if (usesModel) {
+    const agent = flowAgentCfg(n.agentId)
+    const prov = n.providerId ? flowProviderList().find(p => p.id === n.providerId) : null
+    if (n.providerId) parts.push('通道 ' + (prov ? (prov.name || '未命名通道') : '已失效'))
+    if (n.model) parts.push('模型 ' + n.model)
+    else if (n.providerId) parts.push('模型 ' + ((prov && prov.models && prov.models[0]) || '跟随通道'))
+    else parts.push('模型 ' + (agent?.model || '跟随成员'))
+  }
+  if (n.maxCalls > 0) parts.push('调用≤' + n.maxCalls)
+  if (n.maxTokens > 0) parts.push('token≤' + fmtTokenCount(n.maxTokens))
+  if (n.maxCost > 0) parts.push('费用≤' + fmtCost(n.maxCost))
+  return '权限与成本 · ' + (parts.length ? parts.join(' / ') : '不限')
+}
+
+function flowRefreshCostSummary(el, n) {
+  const s = el?.querySelector ? el.querySelector('.fcost summary') : null
+  if (s) s.textContent = flowCostSummary(n)
+}
+
 function flowAdvSummary(n) {
   const type = n.type || 'agent'
   const usesAgent = type === 'agent' || (type === 'branch' && n.branchMode !== 'manual')
@@ -1942,6 +2039,47 @@ function flowNodeHtml(n) {
   const maxSteps = Number.isFinite(+n.maxSteps) ? +n.maxSteps : 0
   const retryDis = state.flowRunning || onError !== 'retry' ? 'disabled' : ''
 
+  const usesModel = usesAgent
+  const usesPermission = usesAgent || type === 'subflow'
+  const maxCalls = Number.isFinite(+n.maxCalls) ? +n.maxCalls : 0
+  const maxTokens = Number.isFinite(+n.maxTokens) ? +n.maxTokens : 0
+  const maxCost = Number.isFinite(+n.maxCost) ? +n.maxCost : 0
+  const providerList = flowProviderList()
+  const agentCfg = flowAgentCfg(n.agentId)
+  const selectedProvider = n.providerId ? providerList.find(p => p.id === n.providerId) : null
+  const invalidProvider = !!(n.providerId && !selectedProvider)
+  const providerOpts = '<option value="">跟随成员</option>' + providerList.map(p =>
+    `<option value="${esc(p.id)}" ${p.id === n.providerId ? 'selected' : ''}>${esc(p.name || '未命名通道')}</option>`
+  ).join('') + (invalidProvider ? `<option value="${esc(n.providerId)}" selected>（已失效）</option>` : '')
+  const blankPermission = type === 'subflow' ? '不额外收紧' : '跟随成员'
+  const agentPermission = FLOW_PERMISSION[agentCfg?.permission] ? agentCfg.permission : 'standard'
+  const allowedPermissions = Object.keys(FLOW_PERMISSION).filter(k =>
+    type === 'subflow' || !agentCfg || FLOW_PERMISSION_RANK[k] <= FLOW_PERMISSION_RANK[agentPermission]
+  )
+  let permissionOpts = `<option value="">${blankPermission}</option>` + allowedPermissions.map(k =>
+    `<option value="${k}" ${n.permission === k ? 'selected' : ''}>${FLOW_PERMISSION[k]}</option>`
+  ).join('')
+  if (usesModel && n.permission && !allowedPermissions.includes(n.permission)) {
+    permissionOpts += `<option value="${n.permission}" selected>${FLOW_PERMISSION[n.permission]}（受成员限制）</option>`
+  }
+  const suggestProvider = n.providerId ? selectedProvider : flowProviderList().find(p => p.id === agentCfg?.providerId)
+  const modelSuggestions = usesModel ? [...new Set([
+    ...((suggestProvider && suggestProvider.models) || []),
+    ...(!n.providerId && agentCfg?.model ? [agentCfg.model] : []),
+    ...(n.model ? [n.model] : [])
+  ].map(x => String(x || '').trim()).filter(Boolean))] : []
+  const modelListId = 'flow-models-' + n.id
+  const modelList = modelSuggestions.length
+    ? `<datalist id="${esc(modelListId)}">${modelSuggestions.map(m => `<option value="${esc(m)}"></option>`).join('')}</datalist>`
+    : ''
+  const defaultModel = n.providerId ? ((suggestProvider && suggestProvider.models && suggestProvider.models[0]) || '') : (agentCfg?.model || '')
+  const modelPlaceholder = n.providerId
+    ? (defaultModel ? '默认：' + defaultModel : '填模型名')
+    : (defaultModel ? '跟随成员：' + defaultModel : '填模型名')
+  const costHint = type === 'subflow'
+    ? '权限和额度作用于整个子流程（含嵌套）；权限只能收紧内部节点的权限，达到上限时子流程停止。'
+    : '节点权限只能收紧成员权限；调用上限按模型请求次数计（重试也计入）；Token/费用上限包含本节点的模型与绘图调用。费用按设置里填的模型单价估算。'
+
   return `<div class="fnode${state.flowSelected.has(n.id) ? ' selected' : ''}" data-id="${esc(n.id)}" data-type="${esc(type)}" data-status="${esc(n.status || 'idle')}" style="left:${n.x}px;top:${n.y}px">
     <div class="fnode-head">
       <span class="fgrip" title="拖动节点">⠿</span>
@@ -1972,6 +2110,21 @@ function flowNodeHtml(n) {
           ${usesSteps ? `<label><span>步数</span><input class="fmaxsteps" type="number" min="0" max="100" value="${maxSteps}" title="该节点最多执行多少步，0=沿用全局" ${dis}></label>` : ''}
         </div>
       </details>
+      ${usesPermission ? `<details class="fadv fcost">
+        <summary>${esc(flowCostSummary(n))}</summary>
+        <div class="fadv-grid">
+          ${usesModel ? `
+            <label><span>通道</span><select class="fprovider" ${dis}>${providerOpts}</select></label>
+            <label><span>模型</span><input class="fmodel" list="${esc(modelListId)}" value="${esc(n.model || '')}" placeholder="${esc(modelPlaceholder)}" ${dis}></label>
+          ` : ''}
+          <label><span>权限上限</span><select class="fpermission" title="只能收紧，不能超过成员权限" ${dis}>${permissionOpts}</select></label>
+          <label><span>调用上限</span><input class="fmaxcalls" type="number" min="0" max="1000000" value="${maxCalls}" placeholder="0=不限" title="模型请求次数上限，重试也计入" ${dis}></label>
+          <label><span>Token 上限</span><input class="fmaxtokens" type="number" min="0" max="1000000000000" value="${maxTokens}" placeholder="0=不限" title="本节点输入+输出 token 上限，0=不限" ${dis}></label>
+          <label><span>费用上限</span><input class="fmaxcost" type="number" min="0" step="0.01" value="${maxCost}" placeholder="0=不限" title="本节点估算费用上限（元），0=不限" ${dis}></label>
+        </div>
+        ${modelList}
+        <div class="fhint">${esc(costHint)}</div>
+      </details>` : ''}
       <div class="fout ${outClass}" ${out ? '' : 'hidden'}>${esc(out)}</div>
     </div>
     <span class="fport in" title="输入"></span>
@@ -2049,6 +2202,9 @@ function makeFlowNode(overrides = {}) {
     title: overrides.title ?? '节点',
     prompt: overrides.prompt ?? '',
     agentId: overrides.agentId ?? state.roster[0]?.id ?? '',
+    providerId: overrides.providerId ?? '',
+    model: overrides.model ?? '',
+    permission: FLOW_PERMISSION[overrides.permission] ? overrides.permission : '',
     type: overrides.type ?? 'agent',
     branchMode: overrides.branchMode ?? 'ai',
     subflowId: overrides.subflowId ?? '',
@@ -2062,7 +2218,10 @@ function makeFlowNode(overrides = {}) {
     onError: overrides.onError ?? 'stop',
     retries: overrides.retries ?? 1,
     timeoutSec: overrides.timeoutSec ?? 0,
-    maxSteps: overrides.maxSteps ?? 0
+    maxSteps: overrides.maxSteps ?? 0,
+    maxCalls: overrides.maxCalls ?? 0,
+    maxTokens: overrides.maxTokens ?? 0,
+    maxCost: overrides.maxCost ?? 0
   }
 }
 
@@ -3211,6 +3370,76 @@ function flowRunModeText(run) {
   return '完整运行'
 }
 
+function emptyRunUsage() {
+  return {
+    llmCalls: 0, imageCalls: 0,
+    inputTokens: 0, outputTokens: 0, totalTokens: 0,
+    tokenCost: 0, imageCost: 0, cost: 0,
+    missingUsage: false, priceMissing: false, estimated: false
+  }
+}
+
+function addRunUsage(target, src) {
+  if (!target || !src) return target
+  for (const k of ['llmCalls', 'imageCalls', 'inputTokens', 'outputTokens', 'totalTokens', 'tokenCost', 'imageCost', 'cost']) {
+    target[k] = (Number(target[k]) || 0) + (Number(src[k]) || 0)
+  }
+  if (src.missingUsage) target.missingUsage = true
+  if (src.priceMissing) target.priceMissing = true
+  if (src.estimated) target.estimated = true
+  return target
+}
+
+function flowRunUsageTotals(run) {
+  const total = emptyRunUsage()
+  for (const n of Array.isArray(run?.nodes) ? run.nodes : []) {
+    if (!n || n.resumed) continue
+    addRunUsage(total, n.usage)
+  }
+  return total
+}
+
+function fmtLogTime(ts) {
+  const d = new Date(Number(ts) || Date.now())
+  const p = (n) => String(n).padStart(2, '0')
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
+function flowRunLogHtml(log) {
+  if (!log) return ''
+  const parts = [fmtLogTime(log.at)]
+  if (log.attempt) parts.push(`第${log.attempt}次`)
+  let cls = log.type || 'log'
+  if (log.type === 'llm') {
+    const model = [log.provider, log.model].filter(Boolean).join(' / ') || '模型'
+    parts.push('模型', model)
+    if (log.missingUsage) parts.push('未返回 usage')
+    else if (log.totalTokens || !log.error) {
+      parts.push(`${Number(log.inputTokens) || 0}入/${Number(log.outputTokens) || 0}出 · ${fmtTokenCount(log.totalTokens)} tokens`)
+      if (log.cost > 0) parts.push(fmtCost(log.cost))
+    }
+    if (log.estimated) parts.push('估算')
+    if (log.priceMissing) parts.push('未配置单价')
+    if (log.elapsedMs) parts.push(fmtFlowDuration(log.elapsedMs))
+    if (log.error) { cls += ' err'; parts.push('失败：' + log.error) }
+  } else if (log.type === 'tool') {
+    parts.push('工具', `${log.name || '未知'}${log.brief ? ' · ' + log.brief : ''}`)
+    parts.push(log.ok ? '成功' : '失败')
+    if (log.elapsedMs) parts.push(fmtFlowDuration(log.elapsedMs))
+    if (!log.ok && log.error) parts.push(log.error)
+    if (!log.ok) cls += ' err'
+  } else if (log.type === 'image') {
+    const model = [log.provider, log.model].filter(Boolean).join(' / ') || '绘图'
+    parts.push('绘图', model)
+    if (log.cost > 0) parts.push(fmtCost(log.cost))
+    if (log.priceMissing) parts.push('未配置单价')
+    if (log.elapsedMs) parts.push(fmtFlowDuration(log.elapsedMs))
+  } else {
+    parts.push(log.error || log.text || '')
+  }
+  return `<div class="fr-log ${esc(cls)}">${esc(parts.filter(Boolean).join(' · '))}</div>`
+}
+
 async function loadFlowRuns() {
   const flowId = state.flow?.id || ''
   if (!flowId) {
@@ -3265,12 +3494,14 @@ function renderFlowRunsPanel() {
         const skipped = nodes.filter(n => n.status === 'skipped').length
         const dur = fmtFlowDuration((run.finishedAt || Date.now()) - run.startedAt)
         const status = run.status || 'running'
+        const totalUsage = fmtUsageShort(flowRunUsageTotals(run))
         return `<div class="fr-item ${run.id === state.selectedRunId ? 'active' : ''}" data-run="${esc(run.id)}">
           <div class="fr-item-top">
             <span class="fr-status ${esc(status)}">${esc(FLOW_RUN_STATUS[status] || status)}</span>
             <span class="fr-time">${esc(fmtFlowTime(run.startedAt))}</span>
           </div>
           <div class="fr-item-meta">${esc(flowRunModeText(run))} · ${done}/${nodes.length} 节点${skipped ? ` · 跳过 ${skipped}` : ''}${dur ? ` · ${dur}` : ''}</div>
+          ${totalUsage ? `<div class="fr-item-usage">${esc(totalUsage)}</div>` : ''}
           ${run.error ? `<div class="fr-item-err">${esc(run.error)}</div>` : ''}
         </div>`
       }).join('')
@@ -3293,6 +3524,11 @@ function flowRunNodeHtml(n) {
   if (n.attempts) meta.push('尝试 ' + n.attempts + ' 次')
   if (n.elapsedMs) meta.push(fmtFlowDuration(n.elapsedMs))
   if (n.resumed) meta.push('沿用上次结果')
+  const usageText = fmtUsageShort(n.usage)
+  const logs = Array.isArray(n.logs) ? n.logs : []
+  const logHtml = logs.length
+    ? `<details class="fr-logs"><summary>调用日志 · ${logs.length} 条</summary><div class="fr-log-list">${logs.map(flowRunLogHtml).join('')}</div></details>`
+    : ''
   const attempts = Array.isArray(n.attemptErrors) && n.attemptErrors.length
     ? `<div class="fr-attempts">${n.attemptErrors.map(a => `<div>第 ${esc(a.attempt)} 次失败：${esc(a.error || '')}</div>`).join('')}</div>`
     : ''
@@ -3311,7 +3547,9 @@ function flowRunNodeHtml(n) {
       <span class="fr-node-meta">${esc(meta.join(' · '))}</span>
     </div>
     ${n.error ? `<div class="fr-node-err">${esc(n.error)}</div>` : ''}
+    ${usageText ? `<div class="fr-node-usage">${esc(usageText)}</div>` : ''}
     ${attempts}
+    ${logHtml}
     ${n.output ? `<pre class="fr-node-out">${esc(n.output)}</pre>` : ''}
     ${childHtml}
   </div>`
@@ -3327,12 +3565,14 @@ function renderFlowRunDetail() {
   }
   const nodes = Array.isArray(run.nodes) ? run.nodes : []
   const dur = fmtFlowDuration((run.finishedAt || Date.now()) - run.startedAt)
+  const totalUsage = fmtUsageShort(flowRunUsageTotals(run))
   box.innerHTML = `<div class="fr-detail-head">
       <span class="fr-status ${esc(run.status || 'running')}">${esc(FLOW_RUN_STATUS[run.status] || run.status || '运行中')}</span>
       <span class="fr-detail-title">${esc(flowRunModeText(run))} · ${esc(fmtFlowTime(run.startedAt))}</span>
       <span class="fr-detail-time">${esc(dur)}</span>
     </div>
     ${run.error ? `<div class="fr-detail-err">${esc(run.error)}</div>` : ''}
+    ${totalUsage ? `<div class="fr-run-usage">本 run 合计 · ${esc(totalUsage)}</div>` : ''}
     <div class="fr-nodes">
       ${nodes.length ? nodes.map(flowRunNodeHtml).join('') : '<div class="empty-hint">没有节点记录</div>'}
     </div>`
@@ -3372,7 +3612,9 @@ function flowRunNodeSnapshot(n, resumed) {
     resumed: !!resumed,
     startedAt: 0,
     finishedAt: 0,
-    attemptErrors: []
+    attemptErrors: [],
+    usage: emptyRunUsage(),
+    logs: []
   }
 }
 
@@ -3459,6 +3701,16 @@ function applyFlowNodeEventToState(n, e) {
     n.branchTarget = ''
     n.branchTitle = ''
     n.cascade = !!e.cascade
+  } else if (e.status === 'stopped') {
+    n.status = 'stopped'
+    n.output = ''
+    n.pass = ''
+    n.error = e.error || '运行已停止'
+    n.attempts = e.attempts != null ? Number(e.attempts) : (n.attempts || 0)
+    n.elapsedMs = e.elapsedMs || 0
+    n.branchTarget = ''
+    n.branchTitle = ''
+    n.cascade = false
   }
 }
 
@@ -3475,6 +3727,8 @@ function applyFlowNodeEventToRun(run, e) {
     rn.agentId = e.agentId
     rn.agentName = byId(e.agentId)?.name || rn.agentName
   }
+  if (e.usage) rn.usage = e.usage
+  if (Array.isArray(e.logs)) rn.logs = e.logs
   const setChildren = () => {
     if (e.children !== undefined) {
       rn.children = e.children || null
@@ -3530,6 +3784,16 @@ function applyFlowNodeEventToRun(run, e) {
     rn.status = 'skipped'
     rn.output = ''
     rn.error = e.error || ''
+    rn.attempts = e.attempts != null ? Number(e.attempts) : (rn.attempts || 0)
+    rn.elapsedMs = e.elapsedMs || 0
+    rn.finishedAt = Date.now()
+    rn.branchTarget = ''
+    rn.branchTitle = ''
+    setChildren()
+  } else if (e.status === 'stopped') {
+    rn.status = 'stopped'
+    rn.output = ''
+    rn.error = e.error || '运行已停止'
     rn.attempts = e.attempts != null ? Number(e.attempts) : (rn.attempts || 0)
     rn.elapsedMs = e.elapsedMs || 0
     rn.finishedAt = Date.now()
@@ -3800,6 +4064,9 @@ function bindFlowCanvas() {
       } else if (e.target.classList.contains('fprompt')) {
         beginFlowEdit()
         n.prompt = e.target.value
+      } else if (e.target.classList.contains('fmodel')) {
+        beginFlowEdit()
+        n.model = e.target.value
       }
       scheduleFlowSave()
     })
@@ -3821,6 +4088,7 @@ function bindFlowCanvas() {
         pushFlowUndo()
         n.agentId = v
         if (invalidateFlowFrom(n.id)) toast('成员已修改，相关节点结果已清空')
+        if (state.flowOpen) renderCanvas()
         scheduleFlowSave()
       } else if (e.target.classList.contains('ftype')) {
         const v = ['agent', 'branch', 'approval', 'subflow'].includes(e.target.value) ? e.target.value : 'agent'
@@ -3908,6 +4176,55 @@ function bindFlowCanvas() {
       } else if (e.target.classList.contains('fprompt')) {
         commitFlowEdit()
         if (invalidateFlowFrom(n.id)) toast('任务已修改，相关节点结果已清空')
+        scheduleFlowSave()
+      } else if (e.target.classList.contains('fmodel')) {
+        commitFlowEdit()
+        if (invalidateFlowFrom(n.id)) toast('模型已修改，相关节点结果已清空')
+        flowRefreshCostSummary(el, n)
+        scheduleFlowSave()
+      } else if (e.target.classList.contains('fprovider')) {
+        const v = e.target.value
+        if ((n.providerId || '') === v) return
+        pushFlowUndo()
+        n.providerId = v
+        if (invalidateFlowFrom(n.id)) toast('通道已修改，相关节点结果已清空')
+        if (state.flowOpen) renderCanvas()
+        scheduleFlowSave()
+      } else if (e.target.classList.contains('fpermission')) {
+        const v = FLOW_PERMISSION[e.target.value] ? e.target.value : ''
+        if ((n.permission || '') === v) return
+        pushFlowUndo()
+        n.permission = v
+        if (invalidateFlowFrom(n.id)) toast('节点权限已修改，相关节点结果已清空')
+        flowRefreshCostSummary(el, n)
+        scheduleFlowSave()
+      } else if (e.target.classList.contains('fmaxcalls')) {
+        const v = flowInt(e.target.value, 0, 1000000, 0)
+        if (n.maxCalls === v) { e.target.value = String(n.maxCalls); return }
+        pushFlowUndo()
+        n.maxCalls = v
+        e.target.value = String(v)
+        if (invalidateFlowFrom(n.id)) toast('调用上限已修改，相关节点结果已清空')
+        flowRefreshCostSummary(el, n)
+        scheduleFlowSave()
+      } else if (e.target.classList.contains('fmaxtokens')) {
+        const v = flowInt(e.target.value, 0, 1e12, 0)
+        if (n.maxTokens === v) { e.target.value = String(n.maxTokens); return }
+        pushFlowUndo()
+        n.maxTokens = v
+        e.target.value = String(v)
+        if (invalidateFlowFrom(n.id)) toast('Token 上限已修改，相关节点结果已清空')
+        flowRefreshCostSummary(el, n)
+        scheduleFlowSave()
+      } else if (e.target.classList.contains('fmaxcost')) {
+        const raw = Number(e.target.value)
+        const v = Number.isFinite(raw) && raw > 0 ? raw : 0
+        if (n.maxCost === v) { e.target.value = String(n.maxCost); return }
+        pushFlowUndo()
+        n.maxCost = v
+        e.target.value = String(v)
+        if (invalidateFlowFrom(n.id)) toast('费用上限已修改，相关节点结果已清空')
+        flowRefreshCostSummary(el, n)
         scheduleFlowSave()
       }
     })
@@ -4207,6 +4524,31 @@ function openSettings() {
   $('#modalSettings').hidden = false
 }
 
+function formatModelPriceText(map) {
+  if (!map || typeof map !== 'object') return ''
+  return Object.entries(map).map(([model, v]) => {
+    const input = Number(v && v.input) || 0
+    const output = Number(v && v.output) || 0
+    return `${model}=${input}/${output}`
+  }).join(', ')
+}
+
+function parseModelPriceText(text) {
+  const out = {}
+  for (const part of String(text || '').split(/[\n,;，；]+/)) {
+    const s = part.trim()
+    if (!s) continue
+    const m = s.match(/^(.+?)\s*=\s*([0-9]*\.?[0-9]+)\s*\/\s*([0-9]*\.?[0-9]+)$/)
+    if (!m) continue
+    const model = m[1].trim()
+    const input = Number(m[2])
+    const output = Number(m[3])
+    if (!model || !Number.isFinite(input) || !Number.isFinite(output)) continue
+    out[model] = { input: Math.max(0, input), output: Math.max(0, output) }
+  }
+  return out
+}
+
 function renderProvList() {
   $('#provList').innerHTML = state.draft.providers.map((p, i) => `
     <div class="item" data-i="${i}">
@@ -4233,6 +4575,24 @@ function renderProvList() {
         <input class="p-image" value="${esc(p.imageModel || '')}" placeholder="图像模型，如 qwen-image-3.0 / dall-e-3（留空=不能画图）" />
       </div>
       <p class="hint" style="margin:2px 0 0 50px">填了才具备画图能力。要求该服务商支持 OpenAI 兼容的 <code>/images/generations</code>，常见填法：百炼填 <code>qwen-image-3.0</code>，OpenAI 填 <code>dall-e-3</code>。</p>
+      <div class="row">
+        <span class="fl">输入价</span>
+        <input class="p-inprice" type="number" min="0" step="0.0001" value="${Number(p.inputPrice) || 0}" placeholder="元 / 百万 token" title="输入 token 单价（元 / 百万 token）" />
+      </div>
+      <div class="row">
+        <span class="fl">输出价</span>
+        <input class="p-outprice" type="number" min="0" step="0.0001" value="${Number(p.outputPrice) || 0}" placeholder="元 / 百万 token" title="输出 token 单价（元 / 百万 token）" />
+      </div>
+      <div class="row">
+        <span class="fl">绘图价</span>
+        <input class="p-imgprice" type="number" min="0" step="0.0001" value="${Number(p.imagePrice) || 0}" placeholder="元 / 张" title="图像生成单价（元 / 张）" />
+      </div>
+      <p class="hint" style="margin:2px 0 0 50px">费用按这里填的单价估算：输入/输出按每百万 token，绘图按每张。填 0 或不填 = 不计算费用，但实际 token 数仍会记录。单位：元。</p>
+      <div class="row">
+        <span class="fl">模型价</span>
+        <input class="p-modelprices" value="${esc(formatModelPriceText(p.modelPrices))}" placeholder="deepseek-chat=2/8, deepseek-reasoner=4/16" title="按模型覆盖单价：模型名=输入/输出，多个用逗号" />
+      </div>
+      <p class="hint" style="margin:2px 0 0 50px">可选。某个模型要单独定价时填这里，未列出的模型用上面的默认单价。单位同样是 元 / 百万 token。</p>
       <div class="row">
         <label class="chk">
           <input type="checkbox" class="p-search" ${p.enableSearch ? 'checked' : ''} />
@@ -4310,7 +4670,7 @@ function renderAgentList() {
 }
 
 $('#addProv').onclick = () => {
-  state.draft.providers.push({ id: 'p-' + crypto.randomUUID().slice(0, 8), name: '新通道', baseUrl: '', apiKey: '', models: [] })
+  state.draft.providers.push({ id: 'p-' + crypto.randomUUID().slice(0, 8), name: '新通道', baseUrl: '', apiKey: '', models: [], inputPrice: 0, outputPrice: 0, imagePrice: 0, modelPrices: {} })
   renderProvList()
 }
 $('#addAgent').onclick = () => {
@@ -4360,7 +4720,11 @@ $('#saveSettings').onclick = async () => {
     apiKey: it.querySelector('.p-key').value.trim(),
     models: it.querySelector('.p-models').value.split(',').map(s => s.trim()).filter(Boolean),
     imageModel: it.querySelector('.p-image').value.trim(),
-    enableSearch: it.querySelector('.p-search').checked
+    enableSearch: it.querySelector('.p-search').checked,
+    inputPrice: Math.max(0, Number(it.querySelector('.p-inprice').value) || 0),
+    outputPrice: Math.max(0, Number(it.querySelector('.p-outprice').value) || 0),
+    imagePrice: Math.max(0, Number(it.querySelector('.p-imgprice').value) || 0),
+    modelPrices: parseModelPriceText(it.querySelector('.p-modelprices').value)
   }))
   const agents = $$('#agentList .item').map(it => ({
     id: state.draft.agents[+it.dataset.i].id,
@@ -4387,6 +4751,7 @@ $('#saveSettings').onclick = async () => {
   state.selected = new Set([...state.selected].filter(id => valid.has(id)))
   if (!state.selected.size && state.roster[0]) state.selected.add(state.roster[0].id)
   renderAll()
+  if (state.flowOpen) renderCanvas()
   $('#modalSettings').hidden = true
   toast('设置已保存')
 }

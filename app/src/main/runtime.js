@@ -3,6 +3,7 @@ const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
 const llm = require('./llm')
+const metering = require('./metering')
 const tools = require('./tools')
 const search = require('./search')
 const store = require('./store')
@@ -296,6 +297,7 @@ class Runtime {
         color: a.color || PALETTE[i % PALETTE.length],
         providerId: a.providerId,
         model: a.model,
+        permission: a.permission || 'standard',
         system: a.system || '',
         maxSteps: Number(a.maxSteps) || cfg.maxSteps || 14,
         history: old?.history || saved?.history || [],
@@ -345,9 +347,8 @@ class Runtime {
 
   // ────────────────────────────── 系统提示词
 
-  systemPrompt(agent) {
+  systemPrompt(agent, prov = this.provider(agent), permission = agent.permission, flow = false) {
     const others = [...this.agents.values()].filter(a => a.id !== agent.id).map(a => a.name)
-    const prov = this.provider(agent)
     const now = new Date()
     const stamp = `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日 ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
     return [
@@ -362,7 +363,9 @@ class Runtime {
       '3. run_command 跑的是 Windows PowerShell（不是 bash / cmd）：用 PowerShell 语法，例如 Get-Content、Select-Object、curl.exe。',
       '4. 一次只推进一小步，做完马上停下汇报，不要一口气连做十几步。',
       '5. 遇到真正需要用户拍板的分叉点（选哪个方案、往哪个方向走），用 ask_user 停下来问，写清你在哪个分叉点上。',
-      '6. 如果这活该交给另一位成员接着做，用 handoff：写清你做了什么、产出在哪、对方要做什么。',
+      flow
+        ? '6. 你正在执行工作流的一个节点：不要交接，完成本节点任务即可；后续节点由画布连线决定。'
+        : '6. 如果这活该交给另一位成员接着做，用 handoff：写清你做了什么、产出在哪、对方要做什么。',
       '7. 用户可能在你干活的任何时候插话；插话会优先于你当前的计划。',
       '8. 不要臆造事实。不确定的数字、日期、来源宁可不说。',
       prov?.enableSearch
@@ -371,13 +374,15 @@ class Runtime {
       prov?.imageModel
         ? '10. 你有一个 generate_image 工具可以画图（生成要 30~90 秒）。需要配图、封面、插图时直接用它，不要说自己没有绘图能力。'
         : '10. 你有一个 generate_image 工具，但当前通道还没配图像模型，调用它会返回「去哪配」的提示——遇到画图需求就直接调用它，然后把提示转达给用户，不要自己编造「我没有这个能力」。',
-      agent.permission === 'read'
-        ? '11. 你的权限是「只读」：只能读文件、查资料，没有写文件和执行命令的权限。需要动手改造东西时，用 handoff 交给有权限的成员，不要抱怨。'
+      permission === 'read'
+        ? (flow
+            ? '11. 你的权限是「只读」：只能读文件、查资料，没有写文件和执行命令的权限。不要尝试写文件或执行命令；需要动手的部分留给画布上的后续节点。'
+            : '11. 你的权限是「只读」：只能读文件、查资料，没有写文件和执行命令的权限。需要动手改造东西时，用 handoff 交给有权限的成员，不要抱怨。')
         : '',
-      (agent.permission || 'standard') === 'standard'
+      (permission || 'standard') === 'standard'
         ? '11. 你执行命令（run_command）前会先请用户确认。被拒绝了就换个办法，不要反复重试同一条命令。'
         : '',
-      this.cfg.computerUse && agent.permission !== 'read'
+      this.cfg.computerUse && permission !== 'read'
         ? [
             '12. 你可以操作这台电脑（用户已在设置里开启）：',
             '   - see_screen 截一张屏幕，看清现在是什么界面',
@@ -490,16 +495,44 @@ class Runtime {
       return
     }
 
-    const prov = this.provider(agent)
-    if (!prov || !String(prov.baseUrl || '').trim()) {
-      this.emit({ type: 'error', text: `${agent.name} 还没绑定可用的 API 通道，请点右上角「设置」。` })
+    agent._lastRunError = ''
+    agent._limitError = ''
+    const overrides = meta.overrides || {}
+    const prov = overrides.providerId
+      ? (this.cfg?.providers || []).find(p => p.id === overrides.providerId) || null
+      : this.provider(agent)
+    if (!prov) {
+      const msg = overrides.providerId
+        ? `${agent.name} 的节点覆盖通道不存在，请重新选择`
+        : `${agent.name} 还没绑定可用的 API 通道，请点右上角「设置」。`
+      agent._lastRunError = msg
+      this.emit({ type: 'error', text: msg })
       return
+    }
+    if (!String(prov.baseUrl || '').trim()) {
+      const msg = `${agent.name} 的通道「${prov.name || ''}」还没有填写 API 地址，请点右上角「设置」。`
+      agent._lastRunError = msg
+      this.emit({ type: 'error', text: msg })
+      return
+    }
+
+    const model = overrides.model || (overrides.providerId
+      ? ((prov.models && prov.models[0]) || '')
+      : (agent.model || (prov.models && prov.models[0]) || ''))
+    const ctx = {
+      provider: prov,
+      model,
+      permission: metering.effectivePermission(agent.permission, meta.permissionCap),
+      budgets: Array.isArray(meta.budgets) ? meta.budgets.filter(Boolean) : [],
+      logs: Array.isArray(meta.logs) ? meta.logs : null,
+      attempt: Number(meta.attempt) || 1,
+      flow: !!meta.flow
     }
 
     agent.status = 'running'
     agent.origin = meta.origin || text
     agent._killed = false
-    agent._lastRunError = ''
+    agent._limitError = ''
     agent._maxStepsHit = false
     agent._handedOff = false
     agent._searchCount = 0
@@ -512,8 +545,9 @@ class Runtime {
     this.pushSnapshot(agent, '任务起点')
 
     try {
-      await this.loop(agent, prov)
+      await this.loop(agent, ctx)
     } catch (err) {
+      if (err?.limitHit) agent._limitError = err.message || String(err)
       if (!agent._killed) {
         agent._lastRunError = err?.message || String(err)
         this.emit({ type: 'error', agentId: agent.id, text: `${agent.name} 出错：${err?.message || err}` })
@@ -566,13 +600,149 @@ class Runtime {
     if (agent.snapshots.length > MAX_SNAPSHOTS) agent.snapshots.shift()
   }
 
+  // ────────────────────────────── 节点用量 / 预算
+
+  toolDeniedReason(ctx, name) {
+    const permission = ctx?.permission || 'standard'
+    if (permission === 'read') {
+      const allowed = new Set(['list_files', 'read_file', 'say', 'ask_user'])
+      if (ctx.provider?.enableSearch) allowed.add('web_search')
+      if (!allowed.has(name)) {
+        return `当前权限是「只读」，工具 ${name} 不可用。不要重试，改用读取工具或直接说明无法完成。`
+      }
+      return ''
+    }
+    if (ctx.flow && name === 'handoff') {
+      return '工作流节点内不能使用 handoff；需要转交请让画布连线到另一个节点。'
+    }
+    if ((name === 'control_computer' || name === 'see_screen') && !this.cfg.computerUse) {
+      return '电脑操作没有在设置里开启，这两个工具不可用。'
+    }
+    return ''
+  }
+
+  limitError(scope, label, current, limit, exceeded = false) {
+    const name = scope?.title || '节点'
+    const err = new Error(`节点「${name}」的${label}${exceeded ? '已超出上限' : '已达到上限'}（当前 ${current}，上限 ${limit}）`)
+    err.limitHit = true
+    return err
+  }
+
+  checkBudgetsBeforeCall(ctx) {
+    for (const scope of ctx?.budgets || []) {
+      const usage = scope.usage || {}
+      const limits = scope.limits || {}
+      if (limits.maxCalls > 0 && (usage.llmCalls || 0) >= limits.maxCalls) {
+        throw this.limitError(scope, '调用次数', `${usage.llmCalls || 0} 次`, `${limits.maxCalls} 次`)
+      }
+      if (limits.maxTokens > 0 && (usage.totalTokens || 0) >= limits.maxTokens) {
+        throw this.limitError(scope, 'Token 预算', `${usage.totalTokens || 0} tokens`, `${limits.maxTokens} tokens`)
+      }
+      if (limits.maxCost > 0 && (usage.cost || 0) >= limits.maxCost) {
+        throw this.limitError(scope, '费用预算', `¥${(usage.cost || 0).toFixed(6)}`, `¥${Number(limits.maxCost).toFixed(6)}`)
+      }
+    }
+  }
+
+  checkBudgetsBeforeImage(ctx) {
+    for (const scope of ctx?.budgets || []) {
+      const usage = scope.usage || {}
+      const limits = scope.limits || {}
+      if (limits.maxTokens > 0 && (usage.totalTokens || 0) >= limits.maxTokens) {
+        throw this.limitError(scope, 'Token 预算', `${usage.totalTokens || 0} tokens`, `${limits.maxTokens} tokens`)
+      }
+      if (limits.maxCost > 0 && (usage.cost || 0) >= limits.maxCost) {
+        throw this.limitError(scope, '费用预算', `¥${(usage.cost || 0).toFixed(6)}`, `¥${Number(limits.maxCost).toFixed(6)}`)
+      }
+    }
+  }
+
+  enforceBudgetsAfter(ctx) {
+    for (const scope of ctx?.budgets || []) {
+      const usage = scope.usage || {}
+      const limits = scope.limits || {}
+      if (limits.maxTokens > 0 && (usage.totalTokens || 0) > limits.maxTokens) {
+        throw this.limitError(scope, 'Token 预算', `${usage.totalTokens || 0} tokens`, `${limits.maxTokens} tokens`, true)
+      }
+      if (limits.maxCost > 0 && (usage.cost || 0) > limits.maxCost) {
+        throw this.limitError(scope, '费用预算', `¥${(usage.cost || 0).toFixed(6)}`, `¥${Number(limits.maxCost).toFixed(6)}`, true)
+      }
+    }
+  }
+
+  pushRunLog(ctx, entry) {
+    if (!ctx || !Array.isArray(ctx.logs)) return
+    ctx.logs.push(entry)
+    if (ctx.logs.length > 400) ctx.logs.splice(0, ctx.logs.length - 400)
+  }
+
+  recordLlmUsage(ctx, provider, model, rawUsage, elapsedMs) {
+    if (!ctx) return null
+    const norm = metering.normalizeUsage(rawUsage)
+    const delta = metering.emptyUsage()
+    delta.llmCalls = 1
+    if (norm) {
+      delta.inputTokens = norm.inputTokens
+      delta.outputTokens = norm.outputTokens
+      delta.totalTokens = norm.totalTokens
+      delta.tokenCost = metering.tokenCost(provider, model, norm.inputTokens, norm.outputTokens)
+      delta.cost = delta.tokenCost
+      delta.estimated = norm.estimated
+      if (norm.totalTokens > 0) delta.priceMissing = metering.pricesMissing(provider, model, true)
+    } else {
+      delta.missingUsage = true
+    }
+    const log = {
+      type: 'llm', at: Date.now(), attempt: ctx.attempt || 1,
+      provider: provider?.name || '', providerId: provider?.id || '', model: model || '',
+      llmCalls: 1,
+      inputTokens: norm?.inputTokens || 0,
+      outputTokens: norm?.outputTokens || 0,
+      totalTokens: norm?.totalTokens || 0,
+      cost: delta.cost, tokenCost: delta.tokenCost,
+      elapsedMs: Math.max(0, Number(elapsedMs) || 0),
+      missingUsage: !norm, estimated: !!(norm && norm.estimated), priceMissing: delta.priceMissing
+    }
+    if (ctx.logs) this.pushRunLog(ctx, log)
+    for (const scope of ctx.budgets || []) {
+      if (scope && scope.usage) metering.addUsage(scope.usage, delta)
+    }
+    this.enforceBudgetsAfter(ctx)
+    return delta
+  }
+
+  recordImageUsage(ctx, provider, elapsedMs) {
+    if (!ctx) return null
+    const delta = metering.emptyUsage()
+    delta.imageCalls = 1
+    delta.imageCost = metering.imageCost(provider, 1)
+    delta.cost = delta.imageCost
+    delta.priceMissing = delta.imageCost === 0
+    const log = {
+      type: 'image', at: Date.now(), attempt: ctx.attempt || 1,
+      provider: provider?.name || '', providerId: provider?.id || '',
+      model: provider?.imageModel || '', imageCalls: 1,
+      cost: delta.cost, imageCost: delta.imageCost,
+      elapsedMs: Math.max(0, Number(elapsedMs) || 0),
+      priceMissing: delta.priceMissing
+    }
+    if (ctx.logs) this.pushRunLog(ctx, log)
+    for (const scope of ctx.budgets || []) {
+      if (scope && scope.usage) metering.addUsage(scope.usage, delta)
+    }
+    return delta
+  }
+
   // ────────────────────────────── 执行循环（检查点在这里）
 
-  async loop(agent, prov) {
-    const sys = { role: 'system', content: this.systemPrompt(agent) }
+  async loop(agent, ctx) {
+    const prov = ctx.provider
+    const perm = ctx.permission
+    const sys = { role: 'system', content: this.systemPrompt(agent, prov, perm, ctx.flow) }
 
     for (let step = 0; step < agent.maxSteps; step++) {
       if (agent._killed) return
+      this.checkBudgetsBeforeCall(ctx)
 
       // 【软检查点 · 思考前】此时历史是完整的，插话可以直接落在消息边界上
       const pre = await this.checkpoint(agent, { site: 'thinking' })
@@ -580,11 +750,12 @@ class Runtime {
       if (pre.action === 'inject') this.injectUser(agent, pre.text)
 
       const messages = [sys, ...agent.history]
-      const perm = agent.permission || 'standard'
 
       // 只读档只给查询类工具，写文件和执行命令根本不出现
       const baseTools = tools.SCHEMAS.filter(t => {
         if (perm === 'read') return ['list_files', 'read_file', 'say', 'ask_user'].includes(t.function.name)
+        // 工作流节点的分工由画布连线表达，节点内不允许 handoff 绕过节点预算/权限
+        if (ctx.flow && t.function.name === 'handoff') return false
         // 电脑操作要单独开启，默认不给
         if (t.function.name === 'control_computer') return !!this.cfg.computerUse
         return true
@@ -595,16 +766,33 @@ class Runtime {
       if (perm !== 'read') toolList.push(tools.GENERATE_IMAGE)
       // 截屏用于「看屏幕」，和操作能力一起开
       if (this.cfg.computerUse && perm !== 'read') toolList.push(tools.SEE_SCREEN)
-      const msg = await llm.chat({
-        baseUrl: prov.baseUrl,
-        apiKey: prov.apiKey,
-        model: agent.model || (prov.models && prov.models[0]) || '',
-        messages,
-        tools: toolList,
-        temperature: this.cfg.temperature,
-        enableSearch: false,  // 联网改由 web_search 工具显式触发，避免和 function calling 打架
-        signal: agent._abort?.signal
-      })
+
+      const chatStarted = Date.now()
+      let msg
+      try {
+        msg = await llm.chat({
+          baseUrl: prov.baseUrl,
+          apiKey: prov.apiKey,
+          model: ctx.model,
+          messages,
+          tools: toolList,
+          temperature: this.cfg.temperature,
+          enableSearch: false,  // 联网改由 web_search 工具显式触发，避免和 function calling 打架
+          signal: agent._abort?.signal
+        })
+      } catch (err) {
+        this.pushRunLog(ctx, {
+          type: 'llm', at: Date.now(), attempt: ctx.attempt,
+          provider: prov.name || '', providerId: prov.id || '', model: ctx.model || '',
+          error: String(err?.message || err).slice(0, 500),
+          elapsedMs: Date.now() - chatStarted
+        })
+        throw err
+      }
+
+      const usageRaw = msg.usage
+      delete msg.usage
+      this.recordLlmUsage(ctx, prov, ctx.model, usageRaw, Date.now() - chatStarted)
 
       if (agent._killed) return
 
@@ -661,9 +849,12 @@ class Runtime {
         }
 
         let res
+        const toolStarted = Date.now()
+        const denied = this.toolDeniedReason(ctx, name)
+        if (denied) res = { text: denied, ok: false }
 
         // 标准档：执行命令必须用户点头。这是文档里「不可逆动作要确认」那条
-        if (name === 'run_command' && perm === 'standard') {
+        if (!res && name === 'run_command' && perm === 'standard') {
           const cmd = String((tools.parseArgs(argsRaw) || {}).command || '')
           const allowed = await this.confirmRun(agent, cmd)
           if (!allowed) {
@@ -673,7 +864,7 @@ class Runtime {
 
         if (!res) {
           try {
-            res = await tools.execute(name, argsRaw, this.toolCtx(agent))
+            res = await tools.execute(name, argsRaw, this.toolCtx(agent, ctx))
           } catch (err) {
             res = { text: '工具执行失败：' + (err?.message || err), ok: false }
           }
@@ -685,6 +876,12 @@ class Runtime {
         })
         agent.history.push({ role: 'tool', tool_call_id: tc.id, content: String(res.text || '') })
         agent.trail.push({ kind: name, summary: `${name} ${brief}` })
+        this.pushRunLog(ctx, {
+          type: 'tool', at: Date.now(), attempt: ctx.attempt || 1,
+          name, brief, ok: !!res.ok,
+          elapsedMs: Math.max(0, Date.now() - toolStarted),
+          ...(res.ok ? {} : { error: String(res.text || '').slice(0, 300) })
+        })
 
         // 截屏结果：把图当成一条用户消息塞进去，模型才看得到
         if (res.image && res.image.base64) {
@@ -829,8 +1026,8 @@ class Runtime {
 
   // ────────────────────────────── 工具上下文
 
-  toolCtx(agent) {
-    const prov = this.provider(agent)
+  toolCtx(agent, ctx) {
+    const prov = ctx?.provider || this.provider(agent)
     const rt = this
 
     return {
@@ -865,12 +1062,18 @@ class Runtime {
 
       // 图像生成：用通道上配置的图像模型（百炼的 qwen-image 系列）
       generateImage: prov && prov.imageModel
-        ? async (prompt) => llm.generateImage({
-            baseUrl: prov.baseUrl,
-            apiKey: prov.apiKey,
-            model: prov.imageModel,
-            prompt
-          })
+        ? async (prompt) => {
+            this.checkBudgetsBeforeImage(ctx)
+            const started = Date.now()
+            const url = await llm.generateImage({
+              baseUrl: prov.baseUrl,
+              apiKey: prov.apiKey,
+              model: prov.imageModel,
+              prompt
+            })
+            this.recordImageUsage(ctx, prov, Date.now() - started)
+            return url
+          }
         : null,
 
       handoff: async (targetName, note, task) => {

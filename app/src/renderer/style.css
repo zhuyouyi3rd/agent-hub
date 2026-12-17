@@ -1452,6 +1452,8 @@ body.canvas-mode #composer { display: none; }
 .frun:disabled, .fdel:disabled { opacity: .35; cursor: not-allowed; }
 .fnode input:disabled, .fnode textarea:disabled, .fnode select:disabled { opacity: .65; cursor: not-allowed; }
 .fadv { font-size: 10.5px; color: var(--dim); }
+.fadv.fcost { margin-top: 4px; }
+.fadv.fcost summary { word-break: break-word; }
 .fadv summary { cursor: pointer; user-select: none; padding: 1px 0; color: var(--dim); }
 .fadv summary:hover { color: var(--muted); }
 .fadv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 7px; margin-top: 5px; }
@@ -1505,6 +1507,8 @@ body.canvas-mode #composer { display: none; }
 }
 .fhint.warn { color: var(--warn); border-color: var(--warn); background: var(--warn-bg); }
 .fnode[data-status="skipped"] { border-color: var(--line); }
+.fnode[data-status="stopped"] { border-color: var(--line); }
+.fnode[data-status="stopped"] .fdot { background: var(--dim); }
 .fnode.selected { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* 画布内联确认 / 决策 */
@@ -1668,6 +1672,7 @@ body.canvas-mode #composer { display: none; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.fr-item-usage { margin-top: 2px; color: var(--dim); font-size: 10.3px; line-height: 1.55; word-break: break-word; }
 .fr-item-err {
   margin-top: 3px;
   color: var(--danger);
@@ -1754,4 +1759,12 @@ body.canvas-mode #composer { display: none; }
 .fr-children > summary:hover { color: var(--muted); }
 .fr-children-list { display: flex; flex-direction: column; gap: 5px; margin-top: 5px; }
 .fr-children-list .fr-node { background: var(--panel2); }
+.fr-node-usage { margin-top: 3px; color: var(--dim); font-size: 10.5px; white-space: pre-wrap; word-break: break-word; }
+.fr-run-usage { margin: 0 0 6px; color: var(--muted); font-size: 11px; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+.fr-logs { margin-top: 5px; }
+.fr-logs > summary { cursor: pointer; user-select: none; color: var(--dim); font-size: 10.5px; padding: 2px 0; }
+.fr-logs > summary:hover { color: var(--muted); }
+.fr-log-list { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
+.fr-log { font-size: 10px; line-height: 1.55; color: var(--dim); background: var(--code-bg); border-left: 2px solid var(--line2); border-radius: 0 4px 4px 0; padding: 3px 6px; word-break: break-word; }
+.fr-log.err { color: var(--danger); border-left-color: var(--danger); }
 .tb.active { color: var(--text); background: var(--panel2); border-color: var(--line2); }

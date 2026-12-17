@@ -36,6 +36,10 @@ CREATE TABLE IF NOT EXISTS providers (
   models        TEXT,
   image_model   TEXT,
   enable_search INTEGER DEFAULT 0,
+  input_price   REAL DEFAULT 0,
+  output_price  REAL DEFAULT 0,
+  image_price   REAL DEFAULT 0,
+  model_prices  TEXT,
   sort          INTEGER DEFAULT 0
 );
 
@@ -169,6 +173,16 @@ function open(scope = '') {
 function migrate() {
   const d = handle()
   try {
+    const pcols = d.prepare('PRAGMA table_info(providers)').all().map(c => c.name)
+    if (!pcols.includes('input_price')) d.exec('ALTER TABLE providers ADD COLUMN input_price REAL DEFAULT 0')
+    if (!pcols.includes('output_price')) d.exec('ALTER TABLE providers ADD COLUMN output_price REAL DEFAULT 0')
+    if (!pcols.includes('image_price')) d.exec('ALTER TABLE providers ADD COLUMN image_price REAL DEFAULT 0')
+    if (!pcols.includes('model_prices')) d.exec('ALTER TABLE providers ADD COLUMN model_prices TEXT')
+  } catch (err) {
+    console.error('[db] providers 价格字段迁移失败', err?.message || err)
+  }
+
+  try {
     const cols = d.prepare('PRAGMA table_info(flow_runs)').all().map(c => c.name)
     if (!cols.includes('flow_id')) d.exec('ALTER TABLE flow_runs ADD COLUMN flow_id TEXT')
     d.exec('CREATE INDEX IF NOT EXISTS idx_flow_runs_flow ON flow_runs(workspace_id, flow_id, started_at DESC)')
@@ -255,7 +269,11 @@ function readConfig() {
     apiKey: p.api_key || '',
     models: safeJson(p.models, []),
     imageModel: p.image_model || '',
-    enableSearch: !!p.enable_search
+    enableSearch: !!p.enable_search,
+    inputPrice: Number(p.input_price) || 0,
+    outputPrice: Number(p.output_price) || 0,
+    imagePrice: Number(p.image_price) || 0,
+    modelPrices: safeJson(p.model_prices, {}) || {}
   }))
 
   const agents = d.prepare('SELECT * FROM agents ORDER BY sort, name').all().map(a => ({
@@ -288,12 +306,14 @@ function writeConfig(cfg) {
     // 通道
     tx.prepare('DELETE FROM providers').run()
     const insP = tx.prepare(
-      'INSERT INTO providers (id,name,base_url,api_key,models,image_model,enable_search,sort) VALUES (?,?,?,?,?,?,?,?)'
+      'INSERT INTO providers (id,name,base_url,api_key,models,image_model,enable_search,input_price,output_price,image_price,model_prices,sort) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)'
     )
     ;(cfg.providers || []).forEach((p, i) => {
       insP.run(
         String(p.id), String(p.name || ''), p.baseUrl || '', p.apiKey || '',
-        JSON.stringify(p.models || []), p.imageModel || '', p.enableSearch ? 1 : 0, i
+        JSON.stringify(p.models || []), p.imageModel || '', p.enableSearch ? 1 : 0,
+        Number(p.inputPrice) || 0, Number(p.outputPrice) || 0, Number(p.imagePrice) || 0,
+        JSON.stringify(p.modelPrices && typeof p.modelPrices === 'object' ? p.modelPrices : {}), i
       )
     })
 
