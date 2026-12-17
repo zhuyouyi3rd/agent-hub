@@ -1,18 +1,23 @@
-﻿# Push to GitHub via Git Data API.
+# Push to GitHub via the Git Data API.
 # github.com:443 and SSH are blocked here, api.github.com works,
 # so we assemble the commit remotely: blob -> tree -> commit -> ref.
 #
-# 每次运行都是「以本地为准」的全量同步：本地跟踪的文件全部上传，
-# 远端多出来的文件不会删（目前场景用不上）。
+# Every run is a full sync from the local workspace: every tracked file plus
+# every untracked file not ignored by .gitignore is uploaded.
+# Files that exist only on the remote are left alone.
+#
+# Keep this file pure ASCII: Windows PowerShell 5.1 reads BOM-less files as
+# ANSI, so non-ASCII text here (even in comments) breaks parsing unless the
+# file is saved as UTF-8 with BOM.
 param(
   [string]$MessageFile = 'app\scripts\commit-msg.txt'
 )
 
 $ErrorActionPreference = 'Stop'
-# 中文路径必须靠这两行，否则 PS 5.1 会按 ANSI 解码
 $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-$root = 'D:\seasun\dsh工作区\Agent协作平台'
+# repo root = parent of the folder containing this script (app\scripts)
+$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $owner = 'zhuyouyi3rd'
 $repo = 'agent-hub'
 $branch = 'main'
@@ -29,8 +34,10 @@ Write-Host '[2/7] reading base tree'
 $baseCommit = (& gh api "/repos/$owner/$repo/git/commits/$baseSha" | Out-String) | ConvertFrom-Json
 $baseTree = $baseCommit.tree.sha
 
-Write-Host '[3/7] listing local tracked files'
-$files = @(& git -c core.quotepath=false ls-files)
+Write-Host '[3/7] listing local files to sync'
+# --cached: tracked files; --others --exclude-standard: untracked files that
+# are not ignored. New files need no git add (the sandbox cannot write .git).
+$files = @(& git -c core.quotepath=false ls-files --cached --others --exclude-standard | Sort-Object -Unique)
 Write-Host "      $($files.Count) files"
 
 Write-Host '[4/7] uploading blobs'
@@ -80,5 +87,6 @@ Write-Host "      done: $($upd.ref) -> $($upd.object.sha.Substring(0,7))"
 Write-Host ''
 Write-Host "repo: https://github.com/$owner/$repo"
 Write-Host ''
-Write-Host 'note: 这个提交只存在于远端。本地下次同步前先 git fetch，'
-Write-Host '      或者直接再跑一次本脚本（它会以远端为准继续往前推）。'
+Write-Host 'note: this commit exists only on the remote. Before syncing locally,'
+Write-Host '      git fetch first, or just run this script again (it always builds'
+Write-Host '      on the remote head).'

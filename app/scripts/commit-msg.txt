@@ -1,5 +1,5 @@
 docs: 新增 AGENTS.md，约定每次迭代必须推送仓库
 
-- 每次项目迭代完成后立即推送 main，不得攒批
-- 推送走 app/scripts/push-via-gh.ps1，提交信息写入 commit-msg.txt
+- 新增 AGENTS.md：迭代推送铁律、推送流程、检查清单与禁止事项
+- push-via-gh.ps1 同步未跟踪但未忽略的文件（无需 git add），改为纯 ASCII 且以脚本位置定位仓库根
 - README 开发节加上约定入口
