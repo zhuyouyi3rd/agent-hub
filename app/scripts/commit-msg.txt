@@ -1,27 +1,15 @@
-feat: 本地多账号、界面重做、SQLite 数据层
+chore: 推送脚本改为自动读取远端 HEAD
 
-本地多账号（app/src/main/accounts.js, login.html/js）
-- 按账号分区存配置和工作区，一台电脑可以让几个人各用各的
-- 老版本升级时自动收编成「本机」账号，数据一点不搬
-- 密码可选，scrypt 哈希存本地；没有注册、没有云端、没有 token
+github.com:443 和 SSH 都被阻断，只能走 api.github.com 的 Git Data API。
+原来的脚本把 baseSha 写死成第一个提交，远端一变就推不上去。
+现在改成每次先读远端 main 的当前 HEAD，再以本地为准全量同步。
 
-界面（style.css, index.html）
-- 白/蓝/粉/绿四套主色，默认白；左右两栏比主背景深一档
-- 成员头像：圆角方块脸 + 七种眼型，会眨眼、会东张西望
-- 行宽收到 880px，输入框和聊天内容左对齐
-- 修了暗色主题 23 个 CSS 变量自引用导致配色失效的 bug
-- 修了 textarea content-box 导致高度撑破底部的 bug
+- 去掉写死的 baseSha，改成动态读取
+- 全量上传本地跟踪文件（目前 96 个），不做增量 diff
+  （远端有些提交是 API 造的，本地没有对应对象，git diff 用不了）
+- 提交说明单独放 commit-msg.txt，避免 PowerShell 读中文参数时编码出错
+- 脚本存成 UTF-8 BOM，否则 PS 5.1 会把中文路径读成乱码
 
-数据层（db.js）
-- 用 Electron 自带的 node:sqlite，零依赖，不用编译原生模块
-- 7 张表：workspaces / agents / providers / sessions / messages / snapshots / settings
-- 数据库管元数据，git 管文件版本，文件本身留在磁盘
-- 首次启动自动迁移 config.json 和 session.json，行数校验不过就回滚
-
-顺带补的：
-- 删除单条消息（之前只能增不能删）
-- FTS5 + LIKE 双层全文检索（FTS5 默认分词器不切中文词）
-- 快照索引落库，以前只存在内存里重启就没了
-- 单实例锁：第二次双击只把已有窗口拎到前面
-- 临时文件自动清理：.tmp/ 任务结束整个删，根目录一根不碰
-- 消息里提到的文件名变成可点入口
+踩坑记录：
+- PS 5.1 按 ANSI 读脚本，UTF-8 无 BOM 的中文会解析失败
+- gh api 的 --jq 参数在 PowerShell 里会被拆开，改用 ConvertFrom-Json

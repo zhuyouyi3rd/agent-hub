@@ -9,6 +9,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# 中文路径必须靠这两行，否则 PS 5.1 会按 ANSI 解码
+$OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $root = 'D:\seasun\dsh工作区\Agent协作平台'
 $owner = 'zhuyouyi3rd'
 $repo = 'agent-hub'
@@ -27,7 +30,7 @@ $baseCommit = (& gh api "/repos/$owner/$repo/git/commits/$baseSha" | Out-String)
 $baseTree = $baseCommit.tree.sha
 
 Write-Host '[3/7] listing local tracked files'
-$files = @(& git ls-files)
+$files = @(& git -c core.quotepath=false ls-files)
 Write-Host "      $($files.Count) files"
 
 Write-Host '[4/7] uploading blobs'

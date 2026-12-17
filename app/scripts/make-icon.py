@@ -1,10 +1,10 @@
-"""把 build/icon.svg 渲染出来的 icon-render.png 转成 icon.png / icon.ico"""
+﻿"""把 build/icon-ac-v3-coop.png 转成 icon.png / icon.ico"""
 from PIL import Image, ImageDraw
 import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUILD = os.path.join(HERE, "..", "build")
-src_path = os.path.join(BUILD, "icon-render.png")
+src_path = os.path.join(BUILD, "icon-ac-v3-coop.png")
 
 img = Image.open(src_path).convert("RGBA")
 print("渲染尺寸:", img.size)

@@ -1,4 +1,4 @@
-﻿'use strict'
+'use strict'
 const { app, BrowserWindow, ipcMain, Menu, shell, dialog } = require('electron')
 const path = require('path')
 const fs = require('fs')
@@ -28,6 +28,31 @@ if (!gotLock) {
 
 function broadcast(evt) {
   if (win && !win.isDestroyed()) win.webContents.send('hub:event', evt)
+}
+
+/** 复制画布当模板时，清掉上一次运行留下的结果 */
+function cloneCanvasData(src) {
+  const data = JSON.parse(JSON.stringify(src || {}))
+  delete data.id
+  delete data.workspaceId
+  delete data.name
+  delete data.createdAt
+  delete data.updatedAt
+  data.nodes = (Array.isArray(data.nodes) ? data.nodes : []).map(n => ({
+    ...n,
+    status: 'idle',
+    output: '',
+    pass: '',
+    error: '',
+    attempts: 0,
+    elapsedMs: 0,
+    attempt: 0,
+    branchTarget: '',
+    detail: '',
+    children: undefined
+  }))
+  data.edges = (Array.isArray(data.edges) ? data.edges : []).map(e => ({ ...e }))
+  return data
 }
 
 /**
@@ -228,6 +253,131 @@ function registerIpc() {
     store.save({ computerUse: val })
     if (rt.cfg) rt.cfg.computerUse = val
     return { ok: true, computerUse: val }
+  })
+
+  // ── 画布（工作流）
+  ipcMain.handle('hub:flowList', () => {
+    try {
+      let canvases = db.listCanvases(rt.activeWsId)
+      if (!canvases.length && rt.activeWsId) {
+        db.createCanvas({ workspaceId: rt.activeWsId, name: '工作流画布', data: { nodes: [], edges: [] } })
+        canvases = db.listCanvases(rt.activeWsId)
+      }
+      return { ok: true, canvases }
+    } catch (err) {
+      return { ok: false, error: err.message, canvases: [] }
+    }
+  })
+
+  ipcMain.handle('hub:flowGet', (_e, { id }) => {
+    try {
+      const canvas = db.getCanvas(id)
+      if (!canvas) return { ok: false, error: '画布不存在' }
+      return { ok: true, canvas }
+    } catch (err) {
+      return { ok: false, error: err.message }
+    }
+  })
+
+  ipcMain.handle('hub:flowSave', (_e, { flow }) => {
+    try {
+      const canvas = db.saveCanvas(flow)
+      return { ok: true, canvas }
+    } catch (err) {
+      return { ok: false, error: err.message }
+    }
+  })
+
+  ipcMain.handle('hub:flowCreate', (_e, { name, templateId } = {}) => {
+    try {
+      let data = { nodes: [], edges: [] }
+      let fallbackName = '工作流画布'
+      if (templateId) {
+        const src = db.getCanvas(templateId)
+        if (!src) return { ok: false, error: '模板画布不存在' }
+        data = cloneCanvasData(src)
+        fallbackName = `${src.name || '画布'} 副本`
+      }
+      const canvas = db.createCanvas({
+        workspaceId: rt.activeWsId,
+        name: String(name || '').trim() || fallbackName,
+        data
+      })
+      return { ok: true, canvas, canvases: db.listCanvases(rt.activeWsId) }
+    } catch (err) {
+      return { ok: false, error: err.message }
+    }
+  })
+
+  ipcMain.handle('hub:flowRename', (_e, { id, name }) => {
+    try {
+      const canvas = db.renameCanvas(id, name)
+      return { ok: true, canvas, canvases: db.listCanvases(rt.activeWsId) }
+    } catch (err) {
+      return { ok: false, error: err.message }
+    }
+  })
+
+  ipcMain.handle('hub:flowDelete', (_e, { id }) => {
+    try {
+      if (rt._flowRunning) return { ok: false, error: '工作流运行中，先停止或等它结束后再删画布' }
+      const refs = db.findCanvasReferences(rt.activeWsId, id)
+      if (refs.length) {
+        return { ok: false, error: `这个画布被其他画布当作子流程引用：${refs.map(r => r.name).join('、')}` }
+      }
+      db.deleteCanvas(id)
+      return { ok: true, canvases: db.listCanvases(rt.activeWsId) }
+    } catch (err) {
+      return { ok: false, error: err.message }
+    }
+  })
+
+  ipcMain.handle('hub:flowRun', (_e, { flow, options }) => {
+    try {
+      if (!flow || !flow.id) return { ok: false, error: '画布还没有保存' }
+      db.saveCanvas(flow)
+      const wsId = rt.activeWsId
+      const getFlow = (id) => {
+        try {
+          const c = db.getCanvas(id)
+          return c && c.workspaceId === wsId ? c : null
+        } catch {
+          return null
+        }
+      }
+      rt.runFlow(flow, { ...(options || {}), getFlow })
+        .catch(err => rt.emit({ type: 'flow_error', error: err?.message || String(err) }))
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, error: err.message }
+    }
+  })
+
+  ipcMain.handle('hub:flowStop', () => {
+    rt.stopFlow()
+    return { ok: true }
+  })
+
+  ipcMain.handle('hub:flowRuns', (_e, { flowId } = {}) => {
+    try { return { ok: true, runs: db.listFlowRuns(rt.activeWsId, flowId || '', 30) } }
+    catch (err) { return { ok: false, error: err.message, runs: [] } }
+  })
+
+  ipcMain.handle('hub:flowRunSave', (_e, { run }) => {
+    try {
+      db.saveFlowRun(run)
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, error: err.message }
+    }
+  })
+
+  ipcMain.handle('hub:flowPromptAnswer', (_e, { token, value }) => {
+    try {
+      return { ok: !!rt.answerFlowPrompt(token, value) }
+    } catch (err) {
+      return { ok: false, error: err.message }
+    }
   })
 
   ipcMain.handle('hub:snapList', () => {

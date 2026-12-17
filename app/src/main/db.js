@@ -9,6 +9,7 @@
  */
 const fs = require('fs')
 const path = require('path')
+const crypto = require('crypto')
 const { app } = require('electron')
 
 let db = null
@@ -86,6 +87,30 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT
 );
 
+CREATE TABLE IF NOT EXISTS canvases (
+  id           TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  name         TEXT NOT NULL,
+  data         TEXT,
+  created_at   INTEGER,
+  updated_at   INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_canvases_ws ON canvases(workspace_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS flow_runs (
+  id           TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  flow_id      TEXT,
+  started_at   INTEGER,
+  finished_at  INTEGER,
+  status       TEXT,
+  data         TEXT,
+  updated_at   INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_flow_runs_ws ON flow_runs(workspace_id, started_at DESC);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
   content,
   content='messages',
@@ -132,7 +157,59 @@ function open(scope = '') {
   const { DatabaseSync } = require('node:sqlite')
   db = new DatabaseSync(dbFile)
   db.exec(SCHEMA)
+  migrate()
   return db
+}
+
+/**
+ * 老版本每个工作区只有一张画布（flows.workspace_id 主键）。
+ * 这里把它迁进 canvases；同时给 flow_runs 补上 flow_id。
+ * 迁移完成后删掉老表，避免用户删掉画布后下次启动又“复活”。
+ */
+function migrate() {
+  const d = handle()
+  try {
+    const cols = d.prepare('PRAGMA table_info(flow_runs)').all().map(c => c.name)
+    if (!cols.includes('flow_id')) d.exec('ALTER TABLE flow_runs ADD COLUMN flow_id TEXT')
+    d.exec('CREATE INDEX IF NOT EXISTS idx_flow_runs_flow ON flow_runs(workspace_id, flow_id, started_at DESC)')
+  } catch (err) {
+    console.error('[db] flow_runs 字段迁移失败', err?.message || err)
+  }
+
+  try {
+    const old = d.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='flows'").get()
+    if (!old) return
+    const rows = d.prepare('SELECT workspace_id, data, updated_at FROM flows').all()
+    if (rows.length) {
+      d.exec('BEGIN')
+      try {
+        for (const row of rows) {
+          const id = 'flegacy-' + String(row.workspace_id)
+          const exists = d.prepare('SELECT id FROM canvases WHERE id = ?').get(id)
+          const now = Number(row.updated_at) || Date.now()
+          if (!exists) {
+            const doc = safeJson(row.data, {}) || {}
+            doc.id = id
+            doc.name = String(doc.name || '工作流画布').slice(0, 80)
+            doc.workspaceId = String(row.workspace_id)
+            d.prepare(
+              `INSERT INTO canvases (id, workspace_id, name, data, created_at, updated_at) VALUES (?,?,?,?,?,?)`
+            ).run(id, String(row.workspace_id), doc.name, JSON.stringify(doc), now, now)
+          }
+          d.prepare(
+            "UPDATE flow_runs SET flow_id = ? WHERE workspace_id = ? AND (flow_id IS NULL OR flow_id = '')"
+          ).run(id, String(row.workspace_id))
+        }
+        d.exec('COMMIT')
+      } catch (err) {
+        try { d.exec('ROLLBACK') } catch {}
+        throw err
+      }
+    }
+    d.exec('DROP TABLE IF EXISTS flows')
+  } catch (err) {
+    console.error('[db] 画布迁移失败', err?.message || err)
+  }
 }
 
 function close() {
@@ -424,6 +501,142 @@ function deleteSnapshot(id) {
   return handle().prepare('DELETE FROM snapshots WHERE id = ?').run(String(id)).changes > 0
 }
 
+// ───────────────────────── 工作流画布
+
+function canvasName(name) {
+  return String(name || '').trim().slice(0, 80) || '未命名画布'
+}
+
+function newCanvasId() {
+  return 'f-' + Date.now().toString(36) + '-' + crypto.randomBytes(3).toString('hex')
+}
+
+function listCanvases(workspaceId) {
+  const rows = handle().prepare(
+    'SELECT id,name,data,created_at,updated_at FROM canvases WHERE workspace_id = ? ORDER BY updated_at DESC, created_at ASC'
+  ).all(String(workspaceId))
+  return rows.map(row => {
+    const doc = safeJson(row.data, {}) || {}
+    return {
+      id: row.id,
+      name: row.name,
+      workspaceId: String(workspaceId),
+      nodeCount: Array.isArray(doc.nodes) ? doc.nodes.length : 0,
+      edgeCount: Array.isArray(doc.edges) ? doc.edges.length : 0,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    }
+  })
+}
+
+function getCanvas(id) {
+  const row = handle().prepare('SELECT id,workspace_id,name,data,created_at,updated_at FROM canvases WHERE id = ?').get(String(id))
+  if (!row) return null
+  const doc = safeJson(row.data, {}) || {}
+  doc.id = row.id
+  doc.workspaceId = row.workspace_id
+  doc.name = row.name
+  doc.createdAt = row.created_at
+  doc.updatedAt = row.updated_at
+  return doc
+}
+
+function createCanvas({ workspaceId, name, data }) {
+  const id = newCanvasId()
+  const now = Date.now()
+  const doc = {
+    ...(data && typeof data === 'object' ? data : {}),
+    id,
+    workspaceId: String(workspaceId),
+    name: canvasName(name)
+  }
+  handle().prepare(
+    'INSERT INTO canvases (id, workspace_id, name, data, created_at, updated_at) VALUES (?,?,?,?,?,?)'
+  ).run(id, String(workspaceId), doc.name, JSON.stringify(doc), now, now)
+  doc.createdAt = now
+  doc.updatedAt = now
+  return doc
+}
+
+function saveCanvas(canvas) {
+  if (!canvas || !canvas.id) throw new Error('画布缺少 id')
+  const row = handle().prepare('SELECT workspace_id FROM canvases WHERE id = ?').get(String(canvas.id))
+  if (!row) throw new Error('画布不存在')
+  const doc = { ...canvas, id: String(canvas.id), workspaceId: row.workspace_id, name: canvasName(canvas.name) }
+  doc.updatedAt = Date.now()
+  handle().prepare('UPDATE canvases SET name = ?, data = ?, updated_at = ? WHERE id = ?').run(
+    doc.name, JSON.stringify(doc), doc.updatedAt, doc.id
+  )
+  return doc
+}
+
+function renameCanvas(id, name) {
+  const doc = getCanvas(id)
+  if (!doc) throw new Error('画布不存在')
+  doc.name = canvasName(name)
+  return saveCanvas(doc)
+}
+
+function deleteCanvas(id) {
+  const changes = handle().prepare('DELETE FROM canvases WHERE id = ?').run(String(id)).changes
+  if (changes > 0) {
+    try { handle().prepare('DELETE FROM flow_runs WHERE flow_id = ?').run(String(id)) } catch {}
+    return true
+  }
+  return false
+}
+
+function findCanvasReferences(workspaceId, targetId) {
+  const rows = handle().prepare('SELECT id,name,data FROM canvases WHERE workspace_id = ?').all(String(workspaceId))
+  const out = []
+  for (const row of rows) {
+    if (row.id === targetId) continue
+    const doc = safeJson(row.data, {}) || {}
+    const nodes = Array.isArray(doc.nodes) ? doc.nodes : []
+    if (nodes.some(n => n && n.type === 'subflow' && String(n.subflowId || '') === String(targetId))) {
+      out.push({ id: row.id, name: row.name })
+    }
+  }
+  return out
+}
+
+function saveFlowRun(run) {
+  if (!run || !run.id) return
+  handle().prepare(
+    `INSERT INTO flow_runs (id, workspace_id, flow_id, started_at, finished_at, status, data, updated_at)
+     VALUES (?,?,?,?,?,?,?,?)
+     ON CONFLICT(id) DO UPDATE SET
+       workspace_id = excluded.workspace_id,
+       flow_id = excluded.flow_id,
+       started_at = excluded.started_at,
+       finished_at = excluded.finished_at,
+       status = excluded.status,
+       data = excluded.data,
+       updated_at = excluded.updated_at`
+  ).run(
+    String(run.id),
+    String(run.workspaceId || ''),
+    String(run.flowId || ''),
+    Number(run.startedAt) || Date.now(),
+    Number(run.finishedAt) || null,
+    String(run.status || 'running'),
+    JSON.stringify(run),
+    Date.now()
+  )
+}
+
+function listFlowRuns(workspaceId, flowId, limit = 30) {
+  const d = handle()
+  const rows = flowId
+    ? d.prepare(
+      'SELECT data FROM flow_runs WHERE workspace_id = ? AND flow_id = ? ORDER BY started_at DESC LIMIT ?'
+    ).all(String(workspaceId), String(flowId), Number(limit) || 30)
+    : d.prepare(
+      'SELECT data FROM flow_runs WHERE workspace_id = ? ORDER BY started_at DESC LIMIT ?'
+    ).all(String(workspaceId), Number(limit) || 30)
+  return rows.map(r => safeJson(r.data, null)).filter(Boolean)
+}
+
 // ───────────────────────── 迁移
 
 function countRows(table) {
@@ -490,7 +703,9 @@ function stats() {
     agents: countRows('agents'),
     providers: countRows('providers'),
     messages: countRows('messages'),
-    snapshots: countRows('snapshots')
+    snapshots: countRows('snapshots'),
+    canvases: countRows('canvases'),
+    flowRuns: countRows('flow_runs')
   }
 }
 
@@ -500,5 +715,7 @@ module.exports = {
   ensureSession, saveSessionState, loadSessionState, addMessage, listMessages, listMessagesInWorkspace,
   deleteMessage, clearSession, searchMessages,
   addSnapshot, listSnapshots, deleteSnapshot,
+  listCanvases, getCanvas, createCanvas, saveCanvas, renameCanvas, deleteCanvas, findCanvasReferences,
+  saveFlowRun, listFlowRuns,
   migrateFrom, stats
 }

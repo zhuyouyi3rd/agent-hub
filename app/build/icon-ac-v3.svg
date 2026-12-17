@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="1024" height="1024">
+  <!-- 底板：白色圆角方块 -->
+  <rect width="512" height="512" rx="112" fill="#ffffff"/>
+
+  <!-- A：实心字形，中间镂空三角 -->
+  <path d="M250 112 L362 390 L312 390 L288 324 L212 324 L188 390 L138 390 Z
+           M250 196 L222 280 L278 280 Z"
+        fill="#2f8f63" fill-rule="evenodd"/>
+
+  <!-- 箭头：浅绿粗线，从左下指向右上 -->
+  <path d="M118 420 L448 152 L462 170 L156 420 Z" fill="#8fd8b4"/>
+  <!-- 箭头尖 -->
+  <path d="M466 142 L406 168 L442 200 Z" fill="#8fd8b4"/>
+
+  <!-- C：中绿弧线，开口朝右，与 A 右腿交叠 -->
+  <path d="M412 236 A 100 100 0 1 0 412 384"
+        fill="none" stroke="#4fae7d" stroke-width="34" stroke-linecap="round"/>
+</svg>

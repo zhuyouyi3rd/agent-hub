@@ -12,6 +12,18 @@ contextBridge.exposeInMainWorld('hub', {
   answer: (payload) => ipcRenderer.invoke('hub:answer', payload),
   confirm: (payload) => ipcRenderer.invoke('hub:confirm', payload),
   toggleComputer: (on) => ipcRenderer.invoke('hub:toggleComputer', on),
+
+  flowList: () => ipcRenderer.invoke('hub:flowList'),
+  flowGet: (id) => ipcRenderer.invoke('hub:flowGet', { id }),
+  flowSave: (flow) => ipcRenderer.invoke('hub:flowSave', { flow }),
+  flowCreate: (payload) => ipcRenderer.invoke('hub:flowCreate', payload || {}),
+  flowRename: (id, name) => ipcRenderer.invoke('hub:flowRename', { id, name }),
+  flowDelete: (id) => ipcRenderer.invoke('hub:flowDelete', { id }),
+  flowRun: (flow, options) => ipcRenderer.invoke('hub:flowRun', { flow, options: options || {} }),
+  flowStop: () => ipcRenderer.invoke('hub:flowStop'),
+  flowRuns: (flowId) => ipcRenderer.invoke('hub:flowRuns', { flowId: flowId || '' }),
+  flowRunSave: (run) => ipcRenderer.invoke('hub:flowRunSave', { run }),
+  flowPromptAnswer: (token, value) => ipcRenderer.invoke('hub:flowPromptAnswer', { token, value }),
   // 登录页用（主界面不调用）
   login: {
     list: () => ipcRenderer.invoke('login:list'),
