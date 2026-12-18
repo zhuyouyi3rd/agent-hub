@@ -1790,3 +1790,78 @@ body.canvas-mode #composer { display: none; }
 .fr-log { font-size: 10px; line-height: 1.55; color: var(--dim); background: var(--code-bg); border-left: 2px solid var(--line2); border-radius: 0 4px 4px 0; padding: 3px 6px; word-break: break-word; }
 .fr-log.err { color: var(--danger); border-left-color: var(--danger); }
 .tb.active { color: var(--text); background: var(--panel2); border-color: var(--line2); }
+
+/* ── 启动遮罩 ───────────────────────────────────────────────
+   和 splash.html 同一套「Welcome」视觉，颜色也固定成同一个浅色底：
+   登录页本来就是浅色，这里不跟白/夜主题走，避免首帧还没读到主题时闪一下相反的颜色。
+   延迟 140ms 才开始显现：初始化快时它还没冒头就被 app.js 移除，看不见；
+   初始化慢时才顶上来，替代空界面和白屏。 */
+#boot {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: #f9fbfd;
+  color: #1b2432;
+  opacity: 0;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+  animation: boot-in .3s ease .14s forwards;
+}
+#boot .boot-title {
+  font-size: 34px;
+  font-weight: 700;
+  letter-spacing: .04em;
+  animation: boot-title-in .48s cubic-bezier(.22, .68, .16, 1) both;
+}
+#boot .boot-sub {
+  font-size: 12.5px;
+  color: #8a95a6;
+  letter-spacing: .16em;
+  animation: boot-sub-in .42s ease .12s both;
+}
+#boot .boot-bar {
+  position: relative;
+  margin-top: 12px;
+  width: 88px;
+  height: 2px;
+  border-radius: 2px;
+  background: #e3e8f0;
+  overflow: hidden;
+}
+#boot .boot-bar i {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 32px;
+  height: 100%;
+  border-radius: 2px;
+  background: #3d4655;
+  animation: boot-bar-run 1.1s ease-in-out infinite alternate;
+}
+@keyframes boot-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes boot-title-in {
+  from { opacity: 0; transform: translateY(10px); letter-spacing: .18em; }
+  to { opacity: 1; transform: none; letter-spacing: .04em; }
+}
+@keyframes boot-sub-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes boot-bar-run {
+  from { transform: translateX(0); }
+  to { transform: translateX(56px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #boot { animation-duration: .01s; animation-delay: .14s; }
+  #boot .boot-title, #boot .boot-sub { animation: none; }
+  #boot .boot-bar i { animation: none; transform: translateX(28px); }
+}

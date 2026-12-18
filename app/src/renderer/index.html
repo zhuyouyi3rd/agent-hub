@@ -8,6 +8,14 @@
 </head>
 <body>
 
+<!-- 启动遮罩：和冷启动的 splash 同一套「Welcome」；init 完成后淡出。
+     延迟显现，加载快的时候根本不会露出来 -->
+<div id="boot" aria-hidden="true">
+  <div class="boot-title">Welcome</div>
+  <div class="boot-sub">多 Agent 群聊协作平台</div>
+  <div class="boot-bar"><i></i></div>
+</div>
+
 <header id="topbar">
   <div class="brand"><span class="logo">◈</span><b>Agent Hub</b><span class="ver">v0.1</span></div>
   <div class="ws" id="wsPath" title="点击打开工作区文件夹">工作区</div>

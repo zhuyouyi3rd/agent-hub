@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'" />
+<title>Agent Hub</title>
+<style>
+  /* 冷启动启动屏：纯文字 + 一段不确定进度，不引图标、脚本和外部资源。
+     主窗口 ready-to-show 后由主进程淡出关闭，所以这里不需要任何脚本。 */
+  :root {
+    --bg: #f9fbfd;
+    --text: #1b2432;
+    --dim: #8a95a6;
+    --line: #e3e8f0;
+    --accent: #3d4655;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    -webkit-user-select: none;
+    user-select: none;
+    cursor: default;
+  }
+  .splash {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    transform: translateY(-3px);
+  }
+  .title {
+    font-size: 34px;
+    font-weight: 700;
+    letter-spacing: .04em;
+    animation: title-in .48s cubic-bezier(.22, .68, .16, 1) both;
+  }
+  .sub {
+    font-size: 12.5px;
+    color: var(--dim);
+    letter-spacing: .16em;
+    animation: sub-in .42s ease .12s both;
+  }
+  .bar {
+    margin-top: 12px;
+    width: 88px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--line);
+    overflow: hidden;
+    position: relative;
+    animation: bar-in .36s ease .18s both;
+  }
+  .bar i {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 32px;
+    height: 100%;
+    border-radius: 2px;
+    background: var(--accent);
+    animation: bar-run 1.1s ease-in-out infinite alternate;
+  }
+  @keyframes title-in {
+    from { opacity: 0; transform: translateY(10px); letter-spacing: .18em; }
+    to { opacity: 1; transform: none; letter-spacing: .04em; }
+  }
+  @keyframes sub-in {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes bar-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @keyframes bar-run {
+    from { transform: translateX(0); }
+    to { transform: translateX(56px); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .title, .sub, .bar { animation: none; }
+    .bar i { animation: none; transform: translateX(28px); }
+  }
+</style>
+</head>
+<body>
+  <div class="splash">
+    <div class="title">Welcome</div>
+    <div class="sub">多 Agent 群聊协作平台</div>
+    <div class="bar"><i></i></div>
+  </div>
+</body>
+</html>

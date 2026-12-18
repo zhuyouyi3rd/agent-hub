@@ -306,6 +306,20 @@ const STATUS_TEXT = { idle: '空闲', running: '干活中', paused: '已暂停',
 
 // ─────────────────────────────── 启动
 
+/** 启动遮罩：init 完成后淡出。加载很快、遮罩还没显现时直接拿掉，避免闪一下。 */
+function hideBoot() {
+  const el = document.getElementById('boot')
+  if (!el) return
+  const op = parseFloat(getComputedStyle(el).opacity) || 0
+  if (op < 0.05) { el.remove(); return }
+  el.style.animation = 'none'
+  el.style.opacity = String(op)
+  void el.offsetWidth
+  el.style.transition = 'opacity .18s ease'
+  el.style.opacity = '0'
+  setTimeout(() => el.remove(), 220)
+}
+
 async function init() {
   try {
     const { config, state: st, logs } = await window.hub.init()
@@ -323,6 +337,8 @@ async function init() {
     bindFileLinks()
     bindUI()
     window.hub.onEvent(onEvent)
+    // 等界面真正画出第一帧再收遮罩，别先露出半成品
+    requestAnimationFrame(() => requestAnimationFrame(hideBoot))
   } catch (err) {
     console.error(err)
     document.body.innerHTML = '<pre style="padding:40px;color:#ff6b8b">初始化失败：' + esc(err.message) + '</pre>'

@@ -11,6 +11,8 @@ const { Runtime } = require('./runtime')
 
 let win = null
 let rt = null
+let splash = null
+let splashGuard = null
 
 // ── 单实例：一次只允许开一个 AgentHub
 // 第二次双击快捷方式时，把已经在跑的那个窗口拉到前面，自己退出。
@@ -122,16 +124,74 @@ function createWindow(page = 'index.html') {
 
   Menu.setApplicationMenu(null)
   win.loadFile(path.join(__dirname, '..', 'renderer', page))
-  win.once('ready-to-show', () => win.show())
+  win.once('ready-to-show', () => {
+    win.show()
+    // 登录窗已经能看了，启动屏收工
+    closeSplash()
+  })
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/i.test(url)) shell.openExternal(url)
     return { action: 'deny' }
   })
 }
 
+/**
+ * 冷启动启动屏：一个无边框小窗，先把应用「有反应」这件事告诉用户，
+ * 等登录窗口能显示了（ready-to-show）再淡出收起。内容在 splash.html，
+ * 纯 CSS 动画，没有脚本，也不依赖任何图片和网络。
+ */
+function createSplash() {
+  if (splash && !splash.isDestroyed()) return
+  splash = new BrowserWindow({
+    width: 380,
+    height: 230,
+    frame: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    closable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    backgroundColor: '#f9fbfd',
+    title: 'Agent Hub',
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: false
+    }
+  })
+  splash.once('ready-to-show', () => {
+    if (splash && !splash.isDestroyed()) splash.showInactive()
+  })
+  splash.on('closed', () => { splash = null })
+  splash.loadFile(path.join(__dirname, '..', 'renderer', 'splash.html'))
+  // 兜底：万一登录窗口始终没 ready，别让启动屏一直挂在最上层
+  splashGuard = setTimeout(() => closeSplash(), 15000)
+}
+
+/** 淡出并销毁启动屏。主窗口就绪时调用；重复调用无副作用。 */
+function closeSplash() {
+  if (splashGuard) { clearTimeout(splashGuard); splashGuard = null }
+  const s = splash
+  splash = null
+  if (!s || s.isDestroyed()) return
+  const started = Date.now()
+  const timer = setInterval(() => {
+    if (s.isDestroyed()) { clearInterval(timer); return }
+    const left = 1 - (Date.now() - started) / 140
+    if (left <= 0) { clearInterval(timer); s.destroy(); return }
+    try { s.setOpacity(Math.max(0, left)) } catch { clearInterval(timer); s.destroy() }
+  }, 16)
+}
+
 // 没拿到锁的那份已经 quit 了，这里不要再建窗口
 if (gotLock) app.whenReady().then(() => {
   app.setAppUserModelId('com.agenthub.app')
+
+  // 启动屏先出来，后面的初始化慢一点也没关系
+  createSplash()
 
   // 老版本（单用户）升上来时，先把现有配置收编成一个「本机」账号
   accounts.ensureLegacy()
