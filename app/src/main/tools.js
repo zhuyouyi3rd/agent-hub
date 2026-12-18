@@ -1,16 +1,19 @@
 'use strict'
 const fs = require('fs')
 const path = require('path')
-const { execFile } = require('child_process')
+const { execFile, spawn } = require('child_process')
 const officeTools = require('./office-tools')
+const background = require('./background')
+const environment = require('./environment')
 
 // 模型默认写的多是 PowerShell 语法，所以命令交给 PowerShell 执行（cmd 的 dir/type 在 PS 里也有别名）
 const PS = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
 const PS_PREFIX = '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; '
 
 const MAX_READ_CHARS = 30_000
-const MAX_CMD_CHARS = 12_000
-const CMD_TIMEOUT = 60_000
+const MAX_CMD_CHARS = 24_000
+const CMD_TIMEOUT = 120_000
+const CMD_TIMEOUT_MAX = 1_800_000
 
 function safeJoin(root, p) {
   const target = path.resolve(root, p || '.')
@@ -51,6 +54,113 @@ function parseArgs(raw) {
     }
   }
   return null
+}
+
+/** 杀掉一个 PowerShell 进程及其子进程；用于超时、用户停止和后台进程。 */
+function killProcessTree(pid) {
+  if (!pid) return
+  try {
+    if (process.platform === 'win32') execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {})
+    else process.kill(pid, 'SIGKILL')
+  } catch {}
+}
+
+function commandLogFile(root, text) {
+  const dir = path.join(root, '.hub', 'logs')
+  fs.mkdirSync(dir, { recursive: true })
+  const name = `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.log`
+  const file = path.join(dir, name)
+  fs.writeFileSync(file, text, 'utf8')
+  return path.relative(root, file).split(path.sep).join('/')
+}
+
+/**
+ * 前台执行 PowerShell。支持超时、用户停止（AbortSignal）和完整输出收集。
+ * 退出码非 0 时仍视为「工具执行了」，把退出码和输出交给模型判断；超时/取消才是 ok:false。
+ */
+function runPowerShell(command, { cwd, timeoutMs, signal } = {}) {
+  return new Promise(resolve => {
+    if (signal?.aborted) {
+      resolve({ ok: false, text: '[已取消]', stdout: '', stderr: '', exitCode: null })
+      return
+    }
+    let child
+    try {
+      child = spawn(PS, ['-NoProfile', '-NonInteractive', '-Command', PS_PREFIX + command], {
+        cwd,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe']
+      })
+    } catch (err) {
+      resolve({ ok: false, text: '启动命令失败：' + (err?.message || err), stdout: '', stderr: '', exitCode: null })
+      return
+    }
+    let stdout = ''
+    let stderr = ''
+    let timedOut = false
+    let cancelled = false
+    let spawnError = null
+    let finished = false
+    let timer = null
+    let graceTimer = null
+
+    const finish = (code, sig) => {
+      if (finished) return
+      finished = true
+      if (timer) clearTimeout(timer)
+      if (graceTimer) clearTimeout(graceTimer)
+      try { signal?.removeEventListener('abort', onAbort) } catch {}
+      let text = ''
+      if (stdout) text += stdout
+      if (stderr) text += (text ? '\n[stderr]\n' : '[stderr]\n') + stderr
+      let ok = true
+      if (spawnError) {
+        ok = false
+        text += `\n[启动失败] ${spawnError?.message || spawnError}`
+      } else if (cancelled) {
+        ok = false
+        text += '\n[已取消]'
+      } else if (timedOut) {
+        ok = false
+        text += `\n[超时 ${Math.round(timeoutMs / 1000)} 秒，已终止]`
+      } else if (sig || code) {
+        text += `\n[退出码 ${code ?? 1}]`
+      }
+      resolve({ ok, text: text || '（无输出）', stdout, stderr, exitCode: typeof code === 'number' ? code : null })
+    }
+    const onAbort = () => {
+      if (finished) return
+      cancelled = true
+      killProcessTree(child.pid)
+      try { child.kill() } catch {}
+      if (!graceTimer) graceTimer = setTimeout(() => finish(null, null), 1500)
+    }
+    if (signal) {
+      if (signal.aborted) onAbort()
+      else signal.addEventListener('abort', onAbort, { once: true })
+    }
+    timer = setTimeout(() => {
+      if (finished) return
+      timedOut = true
+      killProcessTree(child.pid)
+      try { child.kill() } catch {}
+      if (!graceTimer) graceTimer = setTimeout(() => finish(null, null), 1500)
+    }, timeoutMs)
+    child.stdout.on('data', d => {
+      stdout += d.toString('utf8')
+      if (stdout.length > MAX_CMD_CHARS * 2) stdout = stdout.slice(0, MAX_CMD_CHARS * 2)
+    })
+    child.stderr.on('data', d => {
+      stderr += d.toString('utf8')
+      if (stderr.length > MAX_CMD_CHARS * 2) stderr = stderr.slice(0, MAX_CMD_CHARS * 2)
+    })
+    child.on('error', err => { spawnError = err; finish(null, null) })
+    child.on('close', (code, sig) => finish(code, sig))
+  })
+}
+
+function normalizeLineEndings(s, eol) {
+  return String(s).replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n').join(eol)
 }
 
 const WEB_SEARCH = {
@@ -135,10 +245,19 @@ const SCHEMAS = [
     type: 'function',
     function: {
       name: 'run_command',
-      description: '在工作区根目录执行一条命令，超时 60 秒。环境是 Windows PowerShell（5.1），用 PowerShell 语法写，别用 bash 语法。',
+      description:
+        '在工作区执行一条命令。环境是 Windows PowerShell（5.1），用 PowerShell 语法，别用 bash 语法。' +
+        '默认超时 120 秒，可用 timeoutSec 调大（最长 1800 秒）；cwd 可指定工作区内的子目录。' +
+        '常驻服务（开发服务器、监听任务）用 background:true，启动后会返回后台 id、PID、日志路径和检测到的 URL；' +
+        '之后用 list_processes / read_process / stop_process 管理。普通命令不要加 background。',
       parameters: {
         type: 'object',
-        properties: { command: { type: 'string', description: '要执行的 PowerShell 命令' } },
+        properties: {
+          command: { type: 'string', description: '要执行的 PowerShell 命令' },
+          cwd: { type: 'string', description: '工作区内的工作目录，相对路径，默认工作区根目录' },
+          timeoutSec: { type: 'integer', description: '超时秒数，默认 120，最大 1800；background 时不生效' },
+          background: { type: 'boolean', description: '是否在后台常驻运行，默认 false' }
+        },
         required: ['command']
       }
     }
@@ -423,6 +542,87 @@ const OFFICE_SCHEMAS = [
   }
 ]
 
+const DEV_SCHEMAS = [
+  {
+    type: 'function',
+    function: {
+      name: 'edit_file',
+      description:
+        '对工作区已有的文本文件做精确替换，适合改代码、配置和长文档。改代码优先用它做小块修改，不要整文件重写。' +
+        'old 必须和文件里的原文完全一致；默认只替换一处，匹配到多处时要么加更多上下文，要么 all:true。' +
+        '一次可以传 edits 数组做多处替换（按顺序执行），也可以用顶层 old/new/all 做单处替换。路径必须是工作区相对路径。',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '工作区内的相对路径' },
+          edits: {
+            type: 'array',
+            description: '多处替换；每项按顺序应用',
+            items: {
+              type: 'object',
+              properties: {
+                old: { type: 'string', description: '原文片段，必须与文件内容一致' },
+                new: { type: 'string', description: '替换成的新文本' },
+                all: { type: 'boolean', description: '是否替换所有匹配，默认 false' }
+              },
+              required: ['old', 'new']
+            }
+          },
+          old: { type: 'string', description: '单处替换的原文（不传 edits 时使用）' },
+          new: { type: 'string', description: '单处替换的新文本（不传 edits 时使用）' },
+          all: { type: 'boolean', description: '单处替换时是否替换所有匹配，默认 false' }
+        },
+        required: ['path']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'check_environment',
+      description:
+        '检查本机可用的运行时和包管理器（node、npm、python、pip、git、dotnet、java、tsc、pnpm、yarn）以及工作区里的常见项目配置文件。' +
+        '做程序任务前先用它，不要猜命令是否存在；它只读版本和路径，不安装任何东西。',
+      parameters: { type: 'object', properties: {} }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_processes',
+      description: '列出当前应用启动过的后台进程（由 run_command background:true 启动），包含 id、PID、命令、状态和日志路径。',
+      parameters: { type: 'object', properties: {} }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_process',
+      description: '读取一个后台进程的最近日志，用来确认开发服务器启动成功、端口/URL 或报错。',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '后台进程 id（run_command 返回的 bg-...）' },
+          lines: { type: 'integer', description: '读取最后多少行，默认 80，最多 500' }
+        },
+        required: ['id']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'stop_process',
+      description: '停止一个由 run_command background:true 启动的后台进程（连同它的子进程）。',
+      parameters: {
+        type: 'object',
+        properties: { id: { type: 'string', description: '后台进程 id' } },
+        required: ['id']
+      }
+    }
+  }
+]
+
 const CANVAS_TOOL_NAMES = new Set(['canvas_list', 'canvas_get', 'canvas_create', 'canvas_update', 'canvas_run'])
 
 const CANVAS_SCHEMAS = [
@@ -517,14 +717,17 @@ const CANVAS_SCHEMAS = [
   }
 ]
 
-SCHEMAS.push(...CANVAS_SCHEMAS, ...OFFICE_SCHEMAS)
+SCHEMAS.push(...CANVAS_SCHEMAS, ...OFFICE_SCHEMAS, ...DEV_SCHEMAS)
 
 function summarize(name, args) {
   switch (name) {
     case 'list_files': return args.path || '.'
     case 'read_file': return args.path || ''
     case 'write_file': return `${args.path} · ${String(args.content || '').length} 字符`
-    case 'run_command': return String(args.command || '').slice(0, 120)
+    case 'run_command': {
+      const tail = (args.background ? ' · 后台' : '') + (args.cwd ? ' · ' + String(args.cwd) : '')
+      return String(args.command || '').slice(0, 120) + tail
+    }
     case 'say': return String(args.text || '').slice(0, 80)
     case 'web_search': return String(args.query || '').slice(0, 80)
     case 'generate_image': return String(args.prompt || '').slice(0, 60)
@@ -537,6 +740,11 @@ function summarize(name, args) {
     case 'canvas_run': return `${String(args.id || '当前画布')}${args.resume ? ' · 续跑' : ''}`
     case 'write_docx': return String(args.path || args.title || 'Word 文档').slice(0, 90)
     case 'write_pptx': return `${String(args.path || args.title || 'PPT').slice(0, 70)}${Array.isArray(args.slides) ? ' · ' + args.slides.length + ' 页' : ''}`
+    case 'edit_file': return `${String(args.path || '').slice(0, 80)}${Array.isArray(args.edits) ? ' · ' + args.edits.length + ' 处' : ''}`
+    case 'check_environment': return '检查运行时环境'
+    case 'list_processes': return '后台进程列表'
+    case 'read_process': return String(args.id || '')
+    case 'stop_process': return String(args.id || '')
     case 'see_screen': return '截屏'
     case 'control_computer': {
       const a = args.action || ''
@@ -678,27 +886,143 @@ async function execute(name, rawArgs, ctx) {
       return { text: `已写入 ${args.path}（${args.content.length} 字符）`, ok: true }
     }
 
+    case 'edit_file': {
+      try {
+        if (typeof args.path !== 'string' || !args.path.trim()) return { text: '缺少参数 path。', ok: false }
+        const file = safeJoin(root, args.path)
+        let st
+        try { st = fs.statSync(file) } catch { return { text: `文件不存在：${args.path}。新建文件请用 write_file。`, ok: false } }
+        if (st.isDirectory()) return { text: '这是一个目录，不是文本文件。', ok: false }
+        if (st.size > 2_000_000) return { text: `文件太大（${st.size} B），edit_file 只处理 2MB 以内的文本文件。`, ok: false }
+        const original = fs.readFileSync(file, 'utf8')
+        if (original.includes('\u0000')) return { text: '这个文件看起来是二进制文件，edit_file 只处理文本文件。', ok: false }
+        let edits = Array.isArray(args.edits) ? args.edits.slice() : []
+        if (!edits.length && (args.old !== undefined || args.new !== undefined)) {
+          edits = [{ old: args.old, new: args.new, all: !!args.all }]
+        }
+        if (!edits.length) return { text: '没有要替换的内容：请传 edits 数组，或同时传 old 和 new。', ok: false }
+        const eol = original.includes('\r\n') ? '\r\n' : '\n'
+        let content = original
+        let replaced = 0
+        for (let i = 0; i < edits.length; i++) {
+          const e = edits[i] || {}
+          if (typeof e.old !== 'string' || typeof e.new !== 'string') {
+            return { text: `第 ${i + 1} 处替换缺少 old 或 new（都必须是字符串）。`, ok: false }
+          }
+          if (!e.old) return { text: `第 ${i + 1} 处 old 不能为空。`, ok: false }
+          const oldText = normalizeLineEndings(e.old, eol)
+          const newText = normalizeLineEndings(e.new, eol)
+          const count = content.split(oldText).length - 1
+          if (!count) {
+            return { text: `第 ${i + 1} 处替换没找到 old 原文。请先用 read_file 确认原文，包括空格和换行。`, ok: false }
+          }
+          if (count > 1 && !e.all) {
+            return { text: `第 ${i + 1} 处 old 匹配到 ${count} 处；请加更多上下文，或设置 all:true。`, ok: false }
+          }
+          if (e.all) {
+            content = content.split(oldText).join(newText)
+            replaced += count
+          } else {
+            const idx = content.indexOf(oldText)
+            content = content.slice(0, idx) + newText + content.slice(idx + oldText.length)
+            replaced += 1
+          }
+        }
+        fs.writeFileSync(file, content, 'utf8')
+        return { text: `已修改 ${args.path}（${replaced} 处替换）`, ok: true }
+      } catch (err) {
+        return { text: '修改文件失败：' + (err?.message || err), ok: false }
+      }
+    }
+
     case 'run_command': {
       const cmd = String(args.command || '').trim()
       if (!cmd) return { text: '命令为空', ok: false }
-      const out = await new Promise(resolve => {
-        execFile(
-          PS,
-          ['-NoProfile', '-NonInteractive', '-Command', PS_PREFIX + cmd],
-          { cwd: root, timeout: CMD_TIMEOUT, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
-          (err, stdout, stderr) => {
-            let s = ''
-            if (stdout) s += stdout
-            if (stderr) s += (s ? '\n[stderr]\n' : '[stderr]\n') + stderr
-            if (err) {
-              if (err.killed || err.signal) s += '\n[超时或被杀掉，退出码 ' + (err.code ?? 1) + ']'
-              else s += `\n[退出码 ${err.code ?? 1}]`
-            }
-            resolve(s || '（无输出）')
+      let cwd
+      try {
+        cwd = safeJoin(root, args.cwd || '.')
+        if (!fs.statSync(cwd).isDirectory()) return { text: `工作目录不是目录：${args.cwd}`, ok: false }
+      } catch (err) {
+        return { text: '工作目录无效：' + (err?.message || err), ok: false }
+      }
+
+      if (args.background) {
+        let job
+        try {
+          job = background.start(cmd, { root, cwd })
+        } catch (err) {
+          return { text: '启动后台进程失败：' + (err?.message || err), ok: false }
+        }
+        await new Promise(resolve => {
+          const t = setTimeout(resolve, 1200)
+          if (ctx.signal) {
+            const onAbort = () => { clearTimeout(t); resolve() }
+            if (ctx.signal.aborted) onAbort()
+            else ctx.signal.addEventListener('abort', onAbort, { once: true })
           }
-        )
+        })
+        if (ctx.signal?.aborted) {
+          background.stop(job.id)
+          return { text: '已取消，刚启动的后台进程已停止。', ok: false }
+        }
+        const r = background.read(job.id, 80)
+        const urls = background.urlsFrom(r?.text || '')
+        const last = background.info(job.id) || r?.job || { status: job.status, pid: job.pid }
+        let text = `已在后台启动：${job.id}（PID ${job.pid}，当前状态：${last.status || job.status}）。\n命令：${cmd}\n日志：${job.logRel}\n`
+        text += r?.text ? '当前输出：\n' + r.text + '\n' : '（暂无输出）\n'
+        if (urls.length) text += '检测到地址：' + urls.join(' ') + '\n'
+        text += '用 list_processes / read_process / stop_process 管理。开发服务地址可以写进最终答复，例如 [打开预览](URL)。'
+        return { text, ok: last.status !== 'failed' }
+      }
+
+      const requestedSec = Number(args.timeoutSec)
+      const timeoutMs = Math.min(CMD_TIMEOUT_MAX, Math.max(1000, Number.isFinite(requestedSec) && requestedSec > 0 ? requestedSec * 1000 : CMD_TIMEOUT))
+      const r = await runPowerShell(cmd, { cwd, timeoutMs, signal: ctx.signal })
+      let text = r.text
+      if (text.length > MAX_CMD_CHARS) {
+        let logRel = ''
+        try { logRel = commandLogFile(root, text) } catch {}
+        text = text.slice(0, MAX_CMD_CHARS) + '\n…（已截断' + (logRel ? `，输出日志：${logRel}，可用 read_file 查看` : '') + '）'
+      }
+      return { text, ok: r.ok, exitCode: r.exitCode }
+    }
+
+    case 'check_environment': {
+      try {
+        const info = await environment.detect()
+        const project = environment.scanProject(root)
+        return { text: environment.text(info, project), ok: true }
+      } catch (err) {
+        return { text: '检查环境失败：' + (err?.message || err), ok: false }
+      }
+    }
+
+    case 'list_processes': {
+      const list = background.list()
+      if (!list.length) return { text: '没有后台进程。', ok: true }
+      const rows = list.map(j => {
+        const code = j.exitCode != null && j.status !== 'running' ? `（退出码 ${j.exitCode}）` : ''
+        return `${j.id}  ${j.status}${code}  PID ${j.pid}  ${String(j.command || '').slice(0, 140)}\n    日志：${j.log}`
       })
-      return { text: out.length > MAX_CMD_CHARS ? out.slice(0, MAX_CMD_CHARS) + '\n…（已截断）' : out, ok: true }
+      return { text: rows.join('\n'), ok: true }
+    }
+
+    case 'read_process': {
+      const id = String(args.id || '').trim()
+      if (!id) return { text: '缺少参数 id（后台进程 id）。', ok: false }
+      const r = background.read(id, Number(args.lines) || 80)
+      if (!r) return { text: '找不到这个后台进程：' + id, ok: false }
+      const status = r.job.status + (r.job.exitCode != null ? `（退出码 ${r.job.exitCode}）` : '')
+      return { text: `后台进程 ${id}：${status}\n${r.text || '（暂无输出）'}`, ok: true }
+    }
+
+    case 'stop_process': {
+      const id = String(args.id || '').trim()
+      if (!id) return { text: '缺少参数 id（后台进程 id）。', ok: false }
+      const r = background.stop(id)
+      if (!r.ok) return { text: r.error || '停止后台进程失败', ok: false }
+      if (r.already) return { text: `后台进程 ${id} 已经结束（${r.job.status}）。`, ok: true }
+      return { text: `已请求停止后台进程 ${id}（PID ${r.job.pid}）。`, ok: true }
     }
 
     case 'say': {

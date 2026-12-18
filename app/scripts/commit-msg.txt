@@ -1,10 +1,10 @@
-feat(office): 内置 Word 和 PPT 文档生成工具
+feat(dev): 补齐程序任务的编辑、命令和后台进程工具链
 
-- 新增 write_docx / write_pptx，在 Electron 主进程里用纯 JS 直接生成 .docx / .pptx，不依赖本机 Word、PowerPoint 或 Python
-- Word 支持主/副标题、作者日期、标题层级、段落、无序/有序列表、引用、图片、表格和分页
-- PPT 支持封面、章节页、要点、图片、柱状/折线/饼图/环形图、表格、双栏、主题配色和演讲者备注
-- 图片引用工作区相对路径，自动按比例缩放；输出文件名归一化，同名默认不覆盖，可用 overwrite:true 覆盖
-- 生成文件后自动记入工作区文件快照；工具卡片显示「打开 Word / 打开 PPT」和「所在文件夹」，聊天里的文件路径仍可点击
-- 标准/放开成员可用，只读成员不暴露；画布节点内也可使用；系统提示词补充 Office 工具用法
-- package.json 增加 docx、pptxgenjs、image-size 依赖；README 补充 Office 交付说明与已知限制
-- 新增 scripts/test-office.js 回归，覆盖真实文件结构、图片/图表/表格、覆盖保护、路径越界、版式校验和系统提示
+- 新增 edit_file：对已有文本文件做精确替换，支持一次多处、all、CRLF/LF 归一；匹配不到或歧义时直接报错
+- run_command 升级：默认超时 120 秒，可用 timeoutSec 调大（最长 1800 秒）；支持 cwd 子目录；stdout/stderr 分开；非零退出码可见
+- 长输出只回传前 24k 字符，更多日志写入 .hub/logs；界面停止会中止正在跑的 PowerShell 进程树
+- 新增后台进程：run_command background:true 返回 bg id、PID、日志路径和日志中检测到的 URL
+- 新增 list_processes / read_process / stop_process；应用退出时自动停止所有后台进程
+- 新增 check_environment：实测 node/npm/python/pip/git/dotnet/java/tsc/pnpm/yarn 版本与路径，列出项目配置文件；运行时摘要异步注入系统提示
+- 标准权限的命令确认卡片补充工作目录、超时和后台常驻信息
+- 新增 scripts/test-dev-tools.js 回归；更新 README 的程序任务说明与已知限制

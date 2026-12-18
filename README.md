@@ -103,6 +103,7 @@ API Key    sk-...（你自己的）
 - 图像生成（配图像模型即可，如 `qwen-image-3.0`）
 - Word 文档：`write_docx` 直接生成 `.docx`（标题、段落、列表、引用、图片、表格、分页），不依赖本机 Word/Python
 - PPT 演示：`write_pptx` 直接生成 `.pptx`（封面、章节页、要点、图片、图表、表格、双栏、演讲者备注、主题配色），不依赖本机 PowerPoint/Python
+- 程序任务：`check_environment` 探测运行时，`edit_file` 精确改文件，`run_command` 支持超时/取消/后台进程和日志，`list_processes` / `read_process` / `stop_process` 管理常驻服务
 - 电脑操作（可开关：截屏给模型看 + 模拟鼠标键盘）
 
 **界面**
@@ -142,7 +143,17 @@ API Key    sk-...（你自己的）
 - 插画先用 `generate_image` 生成；Word/PPT 工具接收工作区内的图片相对路径，图片会自动按比例缩放。文件名为工作区相对路径，同名文件默认不覆盖，传 `overwrite:true` 才会覆盖。
 - 生成完成后，工具卡片上会出现「打开 Word / 打开 PPT」和「所在文件夹」按钮；聊天里用反引号写出的文件路径也能直接点开。
 - 只读成员看不到写文档工具；标准/放开成员和被画布授权的节点可以使用。生成文件会立刻记入工作区文件快照。
-- 当前版本只负责新建文档，不读取或修改已有的 `.docx` / `.pptx`；Excel、PDF、模板库和程序任务工具链在后续迭代。
+- 当前版本只负责新建文档，不读取或修改已有的 `.docx` / `.pptx`；Excel、PDF 和模板库在后续迭代。
+
+### 程序任务
+
+- `check_environment`：实测本机 `node` / `npm` / `python` / `pip` / `git` / `dotnet` / `java` / `tsc` / `pnpm` / `yarn` 的版本和路径，并列出工作区的 `package.json`、`requirements.txt`、`pyproject.toml` 等常见项目文件。只探测，不安装。系统提示里也会带一份运行时摘要。
+- `edit_file`：对已有文本文件做精确替换，支持一次多处、`all`、CRLF/LF 归一；匹配不到或匹配多处时会拒绝并提示加更多上下文。改代码优先用它，不要整文件重写。
+- `run_command`：默认超时 120 秒，可用 `timeoutSec` 调大（最长 1800 秒）；`cwd` 可指定工作区子目录；标准权限下命令仍会先请用户确认，确认卡片会标出目录、超时和是否后台常驻。
+- 后台进程：`run_command` 传 `background:true` 启动常驻服务（开发服务器、监听任务），返回 `bg-` id、PID、日志路径和日志里检测到的 URL。之后用 `list_processes` / `read_process` / `stop_process` 管理；最终答复里可以用 `[打开预览](URL)` 把地址给用户。
+- 用界面上的「停止」停掉正在跑的命令时，会终止对应的 PowerShell 进程树；应用退出时会停掉所有后台进程。
+- 命令行输出过长时，只把前 24k 字符交给模型，更多日志写到 `.hub/logs/`；后台日志在 `.hub/processes/`。
+- 程序任务目前使用本机已安装的运行时；便携 Node/Python、模板库和浏览器预览在后续迭代。
 
 ### 数据在哪
 
@@ -255,7 +266,8 @@ D:\AgentHubData\workspace\<工作区名>\
 - 协作插件的本地接口监听 `127.0.0.1:47823`，仅本机可用
 - 独立窗口版本（`window.html`）因拿不到 Electron 主进程权限，目前走的是应用内浮窗
 - token/费用统计目前只覆盖画布运行记录；普通对话和群聊还不按会话汇总费用
-- Word/PPT 目前只支持新建，不支持读取或修改已有 Office 文件；Excel、PDF、模板库和程序任务工具链还未提供
+- Word/PPT 目前只支持新建，不支持读取或修改已有 Office 文件；Excel、PDF 和模板库还未提供
+- 程序任务依赖本机已安装的 Node/Python/命令行环境；便携运行时和浏览器预览还未提供
 
 ---
 

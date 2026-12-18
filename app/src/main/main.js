@@ -151,6 +151,7 @@ app.on('window-all-closed', () => {
 // 退出前把没落盘的对话写掉
 app.on('before-quit', () => {
   try { rt && rt.flush() } catch (err) { console.error('[quit] flush 失败', err) }
+  try { require('./background').stopAll() } catch {}
 })
 
 function registerIpc() {

@@ -31,8 +31,12 @@ async function main() {
     const prov = { enableSearch: false, imageModel: '' }
     const standardPrompt = rt.systemPrompt({ id: 'a1', name: '测试成员' }, prov, 'standard', false)
     assert(standardPrompt.includes('write_docx') && standardPrompt.includes('write_pptx'), 'standard prompt missing office line')
+    assert(standardPrompt.includes('check_environment') && standardPrompt.includes('edit_file'), 'standard prompt missing program line')
+    rt.envInfo = { versions: { node: 'vX.Y.Z', npm: 'nX', python: 'pX', git: 'gX', dotnet: 'dX' }, paths: {} }
+    const withEnv = rt.systemPrompt({ id: 'a1', name: '测试成员' }, prov, 'standard', false)
+    assert(withEnv.includes('本机可用运行时（实测）') && withEnv.includes('node vX.Y.Z'), 'env summary not injected into prompt')
     const readPrompt = rt.systemPrompt({ id: 'a1', name: '测试成员' }, prov, 'read', false)
-    assert(!readPrompt.includes('write_docx'), 'read prompt should not mention write_docx')
+    assert(!readPrompt.includes('write_docx') && !readPrompt.includes('check_environment'), 'read prompt should not mention write/dev tools')
 
     // 2) Word：结构化内容 -> 真正的 .docx，图片/表格/编号都在
     const doc = await tools.execute('write_docx', {

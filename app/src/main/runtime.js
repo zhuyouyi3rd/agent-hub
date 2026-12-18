@@ -5,6 +5,7 @@ const crypto = require('crypto')
 const llm = require('./llm')
 const metering = require('./metering')
 const tools = require('./tools')
+const environment = require('./environment')
 const canvasAssistant = require('./canvas-assistant')
 const search = require('./search')
 const store = require('./store')
@@ -39,7 +40,11 @@ class Runtime {
     this.snapshots = []
     this._flowRunning = false // 工作流画布正在执行
     this.activeCanvasId = ''   // 画布工具默认操作的画布（由界面同步）
+    this.envInfo = null       // 本机运行时探测结果（异步补齐，不阻塞启动）
     this.flowEngine = new FlowEngine(this)
+    if (process.versions.electron) {
+      environment.detect().then(info => { this.envInfo = info }).catch(() => {})
+    }
   }
 
   emit(e) {
@@ -362,7 +367,7 @@ class Runtime {
       '工作规则：',
       '1. 用中文，简洁直接。不寒暄、不客套、不复述别人说过的话。',
       '2. 要动手就用工具，不要只给方案或只描述你打算怎么做。',
-      '3. run_command 跑的是 Windows PowerShell（不是 bash / cmd）：用 PowerShell 语法，例如 Get-Content、Select-Object、curl.exe。',
+      '3. run_command 跑的是 Windows PowerShell（不是 bash / cmd）：用 PowerShell 语法，例如 Get-Content、Select-Object、curl.exe。默认超时 120 秒，长任务用 timeoutSec；开发服务器这类常驻服务用 background:true。',
       '4. 一次只推进一小步，做完马上停下汇报，不要一口气连做十几步。',
       '5. 遇到真正需要用户拍板的分叉点（选哪个方案、往哪个方向走），用 ask_user 停下来问，写清你在哪个分叉点上。',
       flow
@@ -401,6 +406,14 @@ class Runtime {
         : '',
       permission !== 'read'
         ? 'Office：写 Word 文档用 write_docx，做 PPT 用 write_pptx，直接生成 .docx/.pptx，不要自己写 Python/Word 脚本。插画先用 generate_image 生成，再把工作区里的图片文件名放进文档/幻灯片。生成后检查文件，并把相对路径用反引号写进最终答复。'
+        : '',
+      permission !== 'read'
+        ? [
+            this.envInfo
+              ? `本机可用运行时（实测）：${environment.summary(this.envInfo)}。`
+              : '不确定本机装了什么运行时，做程序任务前先调用 check_environment。',
+            '程序任务：先 check_environment 复核项目依赖；改已有代码用 edit_file 精确替换，不要整文件重写；长命令用 run_command 的 timeoutSec，开发服务器用 background:true；后台进程用 list_processes / read_process / stop_process 管理，最终用 [打开预览](URL) 把地址给用户。'
+          ].join('')
         : '',
       '13. 工作区卫生（很重要）：',
       '   - 计划、草稿、临时脚本、调试用的 txt、试出来的中间图，一律先写到 `.tmp/` 目录下',
@@ -871,8 +884,14 @@ class Runtime {
 
         // 标准档：执行命令必须用户点头。这是文档里「不可逆动作要确认」那条
         if (!res && name === 'run_command' && perm === 'standard') {
-          const cmd = String((tools.parseArgs(argsRaw) || {}).command || '')
-          const allowed = await this.confirmRun(agent, cmd)
+          const a = tools.parseArgs(argsRaw) || {}
+          const cmd = String(a.command || '')
+          const extra = [
+            a.cwd ? `目录：${a.cwd}` : '',
+            a.background ? '后台常驻：是' : '',
+            a.timeoutSec ? `超时：${a.timeoutSec} 秒` : ''
+          ].filter(Boolean).join(' · ')
+          const allowed = await this.confirmRun(agent, cmd, extra, a.background ? '想启动一个后台常驻进程' : undefined)
           if (!allowed) {
             res = { text: '用户拒绝了这条命令。不要重试同样的命令，换个做法，或者如实告诉用户你被拦下了。', ok: false }
           }
@@ -914,7 +933,7 @@ class Runtime {
         }
 
         // 动过文件的工具执行完立刻拍一张，出事了能整片退回
-        if (res.ok && (name === 'write_file' || name === 'run_command' || name === 'generate_image' || tools.OFFICE_TOOL_NAMES.has(name))) {
+        if (res.ok && (name === 'write_file' || name === 'edit_file' || name === 'run_command' || name === 'generate_image' || tools.OFFICE_TOOL_NAMES.has(name))) {
           const sid = this.snap?.commit(`${name} · ${brief}`.slice(0, 100))
           if (sid) {
             try {
@@ -1032,8 +1051,13 @@ class Runtime {
   }
 
   /** 执行命令前征求用户同意（标准权限档） */
-  async confirmRun(agent, command) {
-    return this.confirmAction(agent, { kind: 'command', command })
+  async confirmRun(agent, command, detail, title) {
+    return this.confirmAction(agent, {
+      kind: 'command',
+      command,
+      detail: detail ? `${command}\n${detail}` : command,
+      title: title || undefined
+    })
   }
 
   confirmAnswer(agentId, allow) {
@@ -1067,6 +1091,7 @@ class Runtime {
     return {
       root: this.workspace,
       agent,
+      signal: agent._abort?.signal,
       emit: (e) => this.emit(e),
       computerEnabled: !!this.cfg.computerUse,
       get lastShot() { return rt._lastShot },
