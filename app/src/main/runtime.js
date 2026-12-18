@@ -407,7 +407,7 @@ class Runtime {
             : '画布：你可以用 canvas_list、canvas_get、canvas_create、canvas_update、canvas_run 操作画布。只有用户明确要求时才使用，不要擅自修改或运行现有画布。普通节点多条出边会并行触发，多个入边会等所有上游完成后汇合；要二选一才用 branch 节点。修改已有画布前先 canvas_get 拿完整定义；canvas_update 传入的 nodes/edges 是整张替换。运行画布会真实调用成员并消耗额度，运行前确认用户意图。')
         : '',
       permission !== 'read'
-        ? 'Office：写 Word 文档用 write_docx，做 PPT 用 write_pptx，直接生成 .docx/.pptx，不要自己写 Python/Word 脚本。插画先用 generate_image 生成，再把工作区里的图片文件名放进文档/幻灯片。生成后检查文件，并把相对路径用反引号写进最终答复。'
+        ? 'Office：写 Word 用 write_docx，做 PPT 用 write_pptx，做 Excel 用 write_xlsx，导出 PDF 用 write_pdf（给 HTML）；都能直接生成文件，不要自己写 Python/Office 脚本。插画先用 generate_image 生成，再把工作区里的图片文件名放进文档/幻灯片/PDF。生成后检查文件，并把相对路径用反引号写进最终答复。'
         : '',
       permission !== 'read'
         ? [
@@ -560,6 +560,7 @@ class Runtime {
     agent._limitError = ''
     agent._maxStepsHit = false
     agent._handedOff = false
+    agent._allowCommands = false
     agent._searchCount = 0
     agent._abort = new AbortController()
     agent.trail = []
@@ -885,7 +886,7 @@ class Runtime {
         if (denied) res = { text: denied, ok: false }
 
         // 标准档：执行命令必须用户点头。这是文档里「不可逆动作要确认」那条
-        if (!res && name === 'run_command' && perm === 'standard') {
+        if (!res && name === 'run_command' && perm === 'standard' && !agent._allowCommands) {
           const a = tools.parseArgs(argsRaw) || {}
           const cmd = String(a.command || '')
           const extra = [
@@ -1063,9 +1064,13 @@ class Runtime {
     })
   }
 
-  confirmAnswer(agentId, allow) {
+  confirmAnswer(agentId, allow, allowAll = false) {
     const agent = this.agents.get(agentId)
     if (!agent || !agent._confirm) return false
+    if (allow && allowAll) {
+      agent._allowCommands = true
+      this.emit({ type: 'system', text: `${agent.name} 本次任务后续命令不再逐条确认` })
+    }
     const r = agent._confirm
     agent._confirm = null
     r(!!allow)

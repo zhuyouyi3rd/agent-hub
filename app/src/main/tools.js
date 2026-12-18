@@ -388,7 +388,7 @@ const CANVAS_NODE_PROPERTIES = {
   y: { type: 'number', description: '可选：节点纵坐标' }
 }
 
-const OFFICE_TOOL_NAMES = new Set(['write_docx', 'write_pptx'])
+const OFFICE_TOOL_NAMES = new Set(['write_docx', 'write_pptx', 'write_xlsx', 'write_pdf'])
 
 const OFFICE_SCHEMAS = [
   {
@@ -539,6 +539,68 @@ const OFFICE_SCHEMAS = [
           }
         },
         required: ['slides']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'write_xlsx',
+      description:
+        '生成并保存一个真正的 Excel 工作簿（.xlsx）到工作区，不需要本机装 Office 或 Python，也不要自己写脚本。' +
+        '支持多个工作表：每个 sheet 可用 name、title（表内大标题）、headers（表头）、rows（数据行）、widths（列宽）。' +
+        '单元格可以是字符串、数字或布尔值；字符串以 = 开头会写成 Excel 公式（如 "=SUM(B2:B10)"）。' +
+        '表头会自动加样式、冻结首行并开启筛选。文件名用相对路径，同名默认不覆盖，要覆盖就传 overwrite:true。生成后把相对路径写进最终答复。',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '输出路径，相对工作区，例如 报表/销售数据.xlsx；不填自动生成' },
+          title: { type: 'string', description: '工作簿元数据标题' },
+          subject: { type: 'string', description: '工作簿主题，可选' },
+          author: { type: 'string', description: '作者，可选' },
+          overwrite: { type: 'boolean', description: '同名文件存在时是否覆盖，默认 false' },
+          sheets: {
+            type: 'array',
+            description: '工作表数组，至少一个。每页用 headers 或 rows 放数据。',
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string', description: '工作表名（最多 31 字，不能含 \\ / ? * [ ] :）' },
+                title: { type: 'string', description: '表格上方的大标题，可选' },
+                headers: { type: 'array', items: { type: 'string' }, description: '表头；可以为空' },
+                rows: {
+                  type: 'array',
+                  items: { type: 'array' },
+                  description: '数据行；每行是单元格数组，单元格可以是字符串、数字或布尔值；字符串以 = 开头会作为 Excel 公式'
+                },
+                widths: { type: 'array', items: { type: 'number' }, description: '列宽（Excel 字符宽），可选；不填自动估算' }
+              }
+            }
+          }
+        },
+        required: ['sheets']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'write_pdf',
+      description:
+        '用应用内置 Chromium 把 HTML 渲染成 A4 PDF，不需要本机 Office/LibreOffice。' +
+        'html 可以是 HTML 片段（自动加中文字体、表格/图片/标题默认排版），也可以是完整 HTML 文档（按你自己的样式，工具只补 charset/base/缺失标题）。' +
+        'HTML 里的本地图片/文件用工作区相对路径，会自动以工作区为 base。可以用 css 追加样式。同名默认不覆盖，要覆盖就传 overwrite:true。生成后把相对路径写进最终答复。',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '输出路径，相对工作区，例如 导出/报告.pdf；不填自动生成' },
+          html: { type: 'string', description: 'HTML 片段或完整 HTML 文档' },
+          title: { type: 'string', description: '文档标题/元数据标题' },
+          author: { type: 'string', description: '作者，可选' },
+          css: { type: 'string', description: '追加 CSS，可选' },
+          overwrite: { type: 'boolean', description: '同名文件存在时是否覆盖，默认 false' }
+        },
+        required: ['html']
       }
     }
   }
@@ -742,6 +804,8 @@ function summarize(name, args) {
     case 'canvas_run': return `${String(args.id || '当前画布')}${args.resume ? ' · 续跑' : ''}`
     case 'write_docx': return String(args.path || args.title || 'Word 文档').slice(0, 90)
     case 'write_pptx': return `${String(args.path || args.title || 'PPT').slice(0, 70)}${Array.isArray(args.slides) ? ' · ' + args.slides.length + ' 页' : ''}`
+    case 'write_xlsx': return `${String(args.path || args.title || 'Excel 工作簿').slice(0, 70)}${Array.isArray(args.sheets) ? ' · ' + args.sheets.length + ' 表' : ''}`
+    case 'write_pdf': return String(args.path || args.title || 'PDF').slice(0, 90)
     case 'edit_file': return `${String(args.path || '').slice(0, 80)}${Array.isArray(args.edits) ? ' · ' + args.edits.length + ' 处' : ''}`
     case 'check_environment': return '检查运行时环境'
     case 'list_processes': return '后台进程列表'
@@ -1114,6 +1178,26 @@ async function execute(name, rawArgs, ctx) {
         return { text: r.text, ok: true, artifact: { path: r.path, kind: 'pptx' } }
       } catch (err) {
         return { text: '生成 PPT 失败：' + (err?.message || err), ok: false }
+      }
+    }
+
+    case 'write_xlsx': {
+      try {
+        const excel = require('./excel-tools')
+        const r = await excel.writeXlsx(args, root)
+        return { text: r.text, ok: true, artifact: { path: r.path, kind: 'xlsx' } }
+      } catch (err) {
+        return { text: '生成 Excel 失败：' + (err?.message || err), ok: false }
+      }
+    }
+
+    case 'write_pdf': {
+      try {
+        const pdf = require('./pdf-tools')
+        const r = await pdf.writePdf(args, root)
+        return { text: r.text, ok: true, artifact: { path: r.path, kind: 'pdf' } }
+      } catch (err) {
+        return { text: '生成 PDF 失败：' + (err?.message || err), ok: false }
       }
     }
 

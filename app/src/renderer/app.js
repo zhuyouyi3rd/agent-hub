@@ -623,7 +623,7 @@ function addTool(e, done) {
       if (e.ok && e.artifact && e.artifact.path && !el.querySelector('.fileacts')) {
         const rel = String(e.artifact.path).replace(/\\/g, '/')
         const dir = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : ''
-        const label = e.artifact.kind === 'docx' ? '打开 Word' : e.artifact.kind === 'pptx' ? '打开 PPT' : '打开文件'
+        const label = e.artifact.kind === 'docx' ? '打开 Word' : e.artifact.kind === 'pptx' ? '打开 PPT' : e.artifact.kind === 'xlsx' ? '打开 Excel' : e.artifact.kind === 'pdf' ? '打开 PDF' : '打开文件'
         const row = document.createElement('div')
         row.className = 'fileacts'
         const open = document.createElement('button')
@@ -796,17 +796,22 @@ function addConfirm(e) {
       <pre class="cmd">${esc(detail)}</pre>
       <div class="btns">
         <button class="btn-s pri" data-allow="1">${esc(allowLabel)}</button>
+        ${kind === 'command' ? '<button class="btn-s" data-allow="all" title="本次运行的后续命令不再逐条确认">本次任务都允许</button>' : ''}
         <button class="btn-s danger" data-allow="0">${esc(denyLabel)}</button>
       </div>
     </div>`
   el.querySelectorAll('button[data-allow]').forEach(btn => {
     btn.onclick = async () => {
-      const allow = btn.dataset.allow === '1'
+      const raw = btn.dataset.allow
+      const allow = raw !== '0'
+      const allowAll = raw === 'all'
       el.classList.add('done')
-      const resolved = allow ? (kind === 'command' ? '已允许执行' : '已允许') : (kind === 'command' ? '已拒绝' : '已取消')
+      const resolved = allowAll
+        ? '本次任务后续命令都允许'
+        : (allow ? (kind === 'command' ? '已允许执行' : '已允许') : (kind === 'command' ? '已拒绝' : '已取消'))
       el.querySelector('.card-b').innerHTML =
         `<div class="resolved">${resolved}</div>`
-      await window.hub.confirm({ agentId: e.agentId, allow })
+      await window.hub.confirm({ agentId: e.agentId, allow, allowAll })
       clearFlowAskFor(e.agentId, 'confirm')
     }
   })
@@ -3528,16 +3533,21 @@ function renderFlowAsk() {
       <span class="grow"></span>
       <span class="fask-btns">
         <button class="btn-s pri" data-flow-allow="1">${esc(allowLabel)}</button>
+        ${confirmKind === 'command' ? '<button class="btn-s" data-flow-allow="all" title="本次运行的后续命令不再逐条确认">本次都允许</button>' : ''}
         <button class="btn-s danger" data-flow-allow="0">${esc(denyLabel)}</button>
       </span>
     </div>`
     box.querySelectorAll('[data-flow-allow]').forEach(btn => {
       btn.onclick = async () => {
         if (state.flowAsk !== ask) return
-        const allow = btn.dataset.flowAllow === '1'
+        const raw = btn.dataset.flowAllow
+        const allow = raw !== '0'
+        const allowAll = raw === 'all'
         dropCurrentFlowAsk(ask)
-        markChatAskDone(ask.agentId, 'confirm', allow ? (confirmKind === 'command' ? '已允许执行' : '已允许') : '已拒绝')
-        try { await window.hub.confirm({ agentId: ask.agentId, allow }) } catch {}
+        markChatAskDone(ask.agentId, 'confirm', allowAll
+          ? '本次任务后续命令都允许'
+          : (allow ? (confirmKind === 'command' ? '已允许执行' : '已允许') : '已拒绝'))
+        try { await window.hub.confirm({ agentId: ask.agentId, allow, allowAll }) } catch {}
       }
     })
     return

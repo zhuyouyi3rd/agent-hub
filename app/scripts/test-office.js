@@ -8,8 +8,10 @@ const os = require('os')
 const path = require('path')
 const assert = require('assert')
 const JSZip = require('jszip')
+const ExcelJS = require('exceljs')
 const tools = require('../src/main/tools')
 const office = require('../src/main/office-tools')
+const pdfTools = require('../src/main/pdf-tools')
 const { Runtime } = require('../src/main/runtime')
 
 const icon = path.join(__dirname, '..', 'build', 'icon.png')
@@ -32,6 +34,7 @@ async function main() {
     const standardPrompt = rt.systemPrompt({ id: 'a1', name: '测试成员' }, prov, 'standard', false)
     assert(standardPrompt.includes('write_docx') && standardPrompt.includes('write_pptx'), 'standard prompt missing office line')
     assert(standardPrompt.includes('check_environment') && standardPrompt.includes('edit_file'), 'standard prompt missing program line')
+    assert(standardPrompt.includes('write_xlsx') && standardPrompt.includes('write_pdf'), 'standard prompt missing Excel/PDF tools')
     rt.envInfo = { versions: { node: 'vX.Y.Z', npm: 'nX', python: 'pX', git: 'gX', dotnet: 'dX' }, paths: {} }
     const withEnv = rt.systemPrompt({ id: 'a1', name: '测试成员' }, prov, 'standard', false)
     assert(withEnv.includes('本机可用运行时（实测）') && withEnv.includes('node vX.Y.Z'), 'env summary not injected into prompt')
@@ -85,6 +88,42 @@ async function main() {
     }, { root })
     assert(!escaped.ok, 'docx path escape should be rejected')
 
+    // 3.5) Excel：多工作表、标题、表头样式、公式、列宽
+    const xlsx = await tools.execute('write_xlsx', {
+      path: '报表/测试.xlsx',
+      title: '测试报表',
+      author: 'Agent Hub',
+      sheets: [
+        {
+          name: '销售', title: '销售汇总', headers: ['区域', '金额'],
+          rows: [['华东', 1200], ['华北', 900], ['合计', '=SUM(B2:B3)']], widths: [18, 12]
+        },
+        { name: '库存', headers: ['商品', '数量'], rows: [['A', 5], ['B', 8]] }
+      ]
+    }, { root })
+    assert(xlsx.ok, 'write_xlsx failed: ' + xlsx.text)
+    assert(xlsx.artifact && xlsx.artifact.kind === 'xlsx' && xlsx.artifact.path === '报表/测试.xlsx', 'xlsx artifact missing')
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.load(fs.readFileSync(path.join(root, '报表', '测试.xlsx')))
+    assert(wb.worksheets.length === 2, 'xlsx sheet count wrong')
+    const sales = wb.getWorksheet('销售')
+    assert(sales.getCell('A1').value === '销售汇总', 'xlsx title cell wrong')
+    assert(sales.getCell('A2').font && sales.getCell('A2').font.bold, 'xlsx header should be bold')
+    assert(sales.getCell('B5').value && sales.getCell('B5').value.formula === 'SUM(B2:B3)', 'xlsx formula missing')
+    assert(sales.getColumn(1).width === 18, 'xlsx column width wrong')
+    const xls = await tools.execute('write_xlsx', { path: '改名.xls', sheets: [{ rows: [['x']] }] }, { root })
+    assert(xls.ok && fs.existsSync(path.join(root, '改名.xlsx')), 'xls -> xlsx conversion failed')
+
+    // 3.6) PDF：HTML 片段/完整文档的 head/base/charset 处理（真实渲染在安装版 e2e 验证）
+    const fragment = pdfTools._makeHtml({ html: '<h1>测试 PDF</h1><p>中文</p>', title: '测试 PDF', author: 'Agent Hub' }, root)
+    assert(fragment.includes('<meta charset="utf-8">') && fragment.includes('<base href="file:///'), 'pdf fragment head missing')
+    assert(fragment.includes('<style>') && fragment.includes('测试 PDF'), 'pdf default style/title missing')
+    const full = pdfTools._makeHtml({ html: '<!doctype html><html><head><title>已有</title></head><body>x</body></html>', title: '补标题' }, root)
+    assert(full.includes('<base href="file:///') && full.includes('<meta charset="utf-8">'), 'pdf full document base/charset missing')
+    assert(!full.includes('补标题'), 'pdf full document should keep existing title')
+    assert(tools.SCHEMAS.some(t => t.function.name === 'write_xlsx') && tools.SCHEMAS.some(t => t.function.name === 'write_pdf'), 'xlsx/pdf schemas missing')
+    assert(tools.OFFICE_TOOL_NAMES.has('write_xlsx') && tools.OFFICE_TOOL_NAMES.has('write_pdf'), 'office tool name set missing xlsx/pdf')
+
     // 4) PPT：封面/章节/要点/图片/图表/表格/双栏
     const ppt = await tools.execute('write_pptx', {
       path: '演示/测试.pptx',
@@ -126,7 +165,7 @@ async function main() {
     assert(tools.summarize('write_docx', { path: 'a.docx' }).includes('a.docx'), 'docx summarize')
     assert(tools.summarize('write_pptx', { path: 'b.pptx', slides: [1, 2] }).includes('2 页'), 'pptx summarize')
 
-    console.log('PASS test-office: docx/pptx generation, artifact, overwrite, path guard, layouts, prompt')
+    console.log('PASS test-office: docx/pptx/xlsx generation, pdf html prep, artifact, overwrite, path guard, layouts, prompt')
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

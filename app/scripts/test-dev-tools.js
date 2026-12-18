@@ -10,6 +10,7 @@ const path = require('path')
 const assert = require('assert')
 const tools = require('../src/main/tools')
 const background = require('../src/main/background')
+const { Runtime } = require('../src/main/runtime')
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms))
 
@@ -89,7 +90,23 @@ async function main() {
     const env = await tools.execute('check_environment', {}, { root })
     assert(env.ok && env.text.includes('本机运行时') && /node\s+v?\d/.test(env.text), 'check_environment failed: ' + env.text)
 
-    console.log('PASS test-dev-tools: edit_file, run_command, background processes, environment')
+    // 5) 批量授权：confirmAnswer(allowAll) 设置本次运行的命令放行标记
+    const rt = new Runtime(() => {})
+    rt.emit = () => {}
+    const fake = { id: 'a', name: 'A', permission: 'standard' }
+    rt.agents.set('a', fake)
+    let resolved = null
+    fake._confirm = (v) => { resolved = v }
+    rt.confirmAnswer('a', true, true)
+    assert(resolved === true && fake._allowCommands === true, 'allowAll should set command allowance')
+    const fake2 = { id: 'b', name: 'B', permission: 'standard' }
+    rt.agents.set('b', fake2)
+    let resolved2 = null
+    fake2._confirm = (v) => { resolved2 = v }
+    rt.confirmAnswer('b', true, false)
+    assert(resolved2 === true && !fake2._allowCommands, 'normal allow should not set command allowance')
+
+    console.log('PASS test-dev-tools: edit_file, run_command, background processes, environment, batch approval')
   } finally {
     try { background.stopAll() } catch {}
     await sleep(300)

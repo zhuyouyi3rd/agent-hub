@@ -243,8 +243,8 @@ function registerIpc() {
     catch (err) { return { ok: false, error: err.message } }
   })
 
-  ipcMain.handle('hub:confirm', (_e, { agentId, allow }) => {
-    rt.confirmAnswer(agentId, allow)
+  ipcMain.handle('hub:confirm', (_e, { agentId, allow, allowAll }) => {
+    rt.confirmAnswer(agentId, allow, !!allowAll)
     return true
   })
 
