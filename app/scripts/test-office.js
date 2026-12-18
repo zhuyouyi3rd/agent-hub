@@ -1,0 +1,134 @@
+'use strict'
+/**
+ * Office 工具回归：Word/PPT 真实文件生成、前端产物字段、覆盖保护、路径限制、版式校验。
+ * 运行：node scripts/test-office.js
+ */
+const fs = require('fs')
+const os = require('os')
+const path = require('path')
+const assert = require('assert')
+const JSZip = require('jszip')
+const tools = require('../src/main/tools')
+const office = require('../src/main/office-tools')
+const { Runtime } = require('../src/main/runtime')
+
+const icon = path.join(__dirname, '..', 'build', 'icon.png')
+
+async function main() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-office-test-'))
+  try {
+    fs.mkdirSync(path.join(root, 'images'))
+    fs.copyFileSync(icon, path.join(root, 'images', 'icon.png'))
+
+    // 1) 工具注册与系统提示：标准成员能看到 Office 工具，只读成员看不到
+    assert(tools.SCHEMAS.some(t => t.function.name === 'write_docx'), 'write_docx schema missing')
+    assert(tools.SCHEMAS.some(t => t.function.name === 'write_pptx'), 'write_pptx schema missing')
+    assert(tools.OFFICE_TOOL_NAMES.has('write_docx'), 'office name set missing write_docx')
+    const rt = new Runtime(() => {})
+    rt.workspace = root
+    rt.cfg = { maxSteps: 14, temperature: 0.7, computerUse: false }
+    rt.agents.set('a1', { id: 'a1', name: '测试成员', permission: 'standard' })
+    const prov = { enableSearch: false, imageModel: '' }
+    const standardPrompt = rt.systemPrompt({ id: 'a1', name: '测试成员' }, prov, 'standard', false)
+    assert(standardPrompt.includes('write_docx') && standardPrompt.includes('write_pptx'), 'standard prompt missing office line')
+    const readPrompt = rt.systemPrompt({ id: 'a1', name: '测试成员' }, prov, 'read', false)
+    assert(!readPrompt.includes('write_docx'), 'read prompt should not mention write_docx')
+
+    // 2) Word：结构化内容 -> 真正的 .docx，图片/表格/编号都在
+    const doc = await tools.execute('write_docx', {
+      path: '报告/测试.docx',
+      title: '测试报告',
+      subtitle: 'Word 工具验证',
+      author: 'Agent Hub',
+      date: '2026-12-18',
+      blocks: [
+        { type: 'heading', level: 1, text: '一、概述' },
+        { type: 'paragraph', text: '这是一段正文。' },
+        { type: 'bullets', items: ['要点一', '要点二'] },
+        { type: 'numbered', items: ['编号一', '编号二'] },
+        { type: 'quote', text: '引用一句。' },
+        { type: 'image', path: 'images/icon.png', caption: '图 1  测试图片' },
+        { type: 'table', headers: ['名称', '数值'], rows: [['示例', '42'], ['另一项', '7']] },
+        { type: 'pageBreak' },
+        { type: 'paragraph', text: '第二页内容。' }
+      ]
+    }, { root })
+    assert(doc.ok, 'write_docx failed: ' + doc.text)
+    assert(doc.artifact && doc.artifact.kind === 'docx' && doc.artifact.path === '报告/测试.docx', 'docx artifact missing')
+    const docPath = path.join(root, '报告', '测试.docx')
+    assert(fs.existsSync(docPath), 'docx file missing')
+    const docZip = await JSZip.loadAsync(fs.readFileSync(docPath))
+    const docXml = await docZip.file('word/document.xml').async('string')
+    assert(docXml.includes('测试报告'), 'docx title missing')
+    assert(docXml.includes('这是一段正文'), 'docx paragraph missing')
+    assert(docXml.includes('<w:tbl>'), 'docx table missing')
+    assert(docZip.file('word/media/image1.png'), 'docx image missing')
+    assert(docZip.file('word/numbering.xml'), 'docx numbering missing')
+    assert(docXml.includes('numPr'), 'docx numbered list missing')
+    assert(docZip.file('word/document.xml'), 'docx document.xml missing')
+
+    // 3) 输出路径归一化与覆盖保护 / 路径越界
+    const converted = await tools.execute('write_docx', {
+      path: '改名.doc', title: '改名', blocks: [{ type: 'paragraph', text: '内容' }]
+    }, { root })
+    assert(converted.ok && fs.existsSync(path.join(root, '改名.docx')), 'doc -> docx conversion failed')
+    const blocked = await tools.execute('write_docx', {
+      path: '报告/测试.docx', title: '重复', blocks: [{ type: 'paragraph', text: 'x' }]
+    }, { root })
+    assert(!blocked.ok && /overwrite/.test(blocked.text), 'docx overwrite protection failed')
+    const escaped = await tools.execute('write_docx', {
+      path: '../escape.docx', title: '越界', blocks: [{ type: 'paragraph', text: 'x' }]
+    }, { root })
+    assert(!escaped.ok, 'docx path escape should be rejected')
+
+    // 4) PPT：封面/章节/要点/图片/图表/表格/双栏
+    const ppt = await tools.execute('write_pptx', {
+      path: '演示/测试.pptx',
+      title: '测试演示',
+      author: 'Agent Hub',
+      theme: { accent: '#0EA5E9' },
+      slides: [
+        { layout: 'title', title: '测试演示', subtitle: 'PptxGenJS 工具验证', notes: '封面备注' },
+        { layout: 'section', title: '第一部分', notes: '章节备注' },
+        { layout: 'bullets', title: '要点', subtitle: '说明', bullets: ['第一条', '第二条', '第三条'], notes: '正文备注' },
+        { layout: 'image', title: '图片', images: [{ path: 'images/icon.png', caption: '图 1' }] },
+        { layout: 'chart', title: '图表', chart: { type: 'bar', title: '销量', categories: ['甲', '乙', '丙'], series: [{ name: '系列 1', values: [10, 20, 15] }] } },
+        { layout: 'table', title: '表格', table: { headers: ['名称', '数值'], rows: [['示例', '42'], ['另一项', '7']], widths: [2, 1] } },
+        { layout: 'twoColumn', title: '双栏', bullets: ['左边要点一', '左边要点二'], images: [{ path: 'images/icon.png', caption: '右图' }] }
+      ]
+    }, { root })
+    assert(ppt.ok, 'write_pptx failed: ' + ppt.text)
+    assert(ppt.artifact && ppt.artifact.kind === 'pptx' && ppt.artifact.path === '演示/测试.pptx', 'pptx artifact missing')
+    const pptPath = path.join(root, '演示', '测试.pptx')
+    assert(fs.existsSync(pptPath), 'pptx file missing')
+    const pptZip = await JSZip.loadAsync(fs.readFileSync(pptPath))
+    assert(pptZip.file('ppt/slides/slide1.xml'), 'pptx slide1 missing')
+    assert(pptZip.file('ppt/slides/slide7.xml'), 'pptx slide7 missing')
+    assert(pptZip.file('ppt/charts/chart1.xml'), 'pptx chart missing')
+    const bulletXml = await pptZip.file('ppt/slides/slide3.xml').async('string')
+    assert(bulletXml.includes('buChar'), 'pptx bullets should use buChar')
+    assert(bulletXml.includes('第一条') && bulletXml.includes('第三条'), 'pptx bullets missing')
+    const notesFiles = Object.keys(pptZip.files).filter(n => /^ppt\/notesSlides\/notesSlide\d+\.xml$/.test(n))
+    assert(notesFiles.length >= 3, 'pptx notes should be saved for title/section/content slides')
+    assert(notesFiles.includes('ppt/notesSlides/notesSlide1.xml'), 'pptx title slide notes missing')
+
+    // 5) 版式校验：bullets 页不能带图片；错误应返回 ok:false 而不是写坏文件
+    const bad = await tools.execute('write_pptx', {
+      slides: [{ layout: 'bullets', title: 'x', bullets: ['a'], images: [{ path: 'images/icon.png' }] }]
+    }, { root })
+    assert(!bad.ok && /不能再带图片/.test(bad.text), 'invalid pptx layout should be rejected')
+
+    // 6) 汇总
+    assert(tools.summarize('write_docx', { path: 'a.docx' }).includes('a.docx'), 'docx summarize')
+    assert(tools.summarize('write_pptx', { path: 'b.pptx', slides: [1, 2] }).includes('2 页'), 'pptx summarize')
+
+    console.log('PASS test-office: docx/pptx generation, artifact, overwrite, path guard, layouts, prompt')
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+}
+
+main().catch(err => {
+  console.error('FAIL test-office:', err?.stack || err)
+  process.exit(1)
+})

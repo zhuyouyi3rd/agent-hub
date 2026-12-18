@@ -34,7 +34,9 @@
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "icon": "build/icon.ico",
@@ -55,5 +57,10 @@
       "runAfterFinish": true,
       "include": "build/installer.nsh"
     }
+  },
+  "dependencies": {
+    "docx": "^9.17.0",
+    "image-size": "^2.4.0",
+    "pptxgenjs": "^4.0.1"
   }
 }

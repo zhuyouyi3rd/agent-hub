@@ -615,6 +615,26 @@ aside {
 }
 .tool.open .out { display: block; }
 
+/* Word/PPT 等生成文件的一键打开 */
+.tool .fileacts {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+.tool .fileacts button {
+  font: inherit;
+  font-size: 11px;
+  color: var(--accent);
+  background: var(--panel);
+  border: 1px solid var(--line2);
+  border-radius: 6px;
+  padding: 3px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: .15s;
+}
+.tool .fileacts button:hover { border-color: var(--accent); }
+
 /* 生成的图片直接贴在工具行下面 */
 .tool .thumb {
   margin-top: 9px;

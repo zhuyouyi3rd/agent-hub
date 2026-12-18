@@ -2,6 +2,7 @@
 const fs = require('fs')
 const path = require('path')
 const { execFile } = require('child_process')
+const officeTools = require('./office-tools')
 
 // 模型默认写的多是 PowerShell 语法，所以命令交给 PowerShell 执行（cmd 的 dir/type 在 PS 里也有别名）
 const PS = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
@@ -266,6 +267,162 @@ const CANVAS_NODE_PROPERTIES = {
   y: { type: 'number', description: '可选：节点纵坐标' }
 }
 
+const OFFICE_TOOL_NAMES = new Set(['write_docx', 'write_pptx'])
+
+const OFFICE_SCHEMAS = [
+  {
+    type: 'function',
+    function: {
+      name: 'write_docx',
+      description:
+        '生成并保存一个真正的 Word 文档（.docx）到工作区，不需要本机装 Word 或 Python，也不要自己写 Python/Word 脚本。' +
+        '适合写笔记、报告、方案、信件、说明文档。正文按 blocks 顺序生成，支持标题、正文、无序/有序列表、引用、图片、表格、分页。' +
+        '插画先用 generate_image 生成，再把保存的文件名放进 image.path。文件名用相对路径（不填会自动生成）。' +
+        '同名文件默认不覆盖，要覆盖就传 overwrite:true。生成后把文件相对路径写进最终答复。',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '输出路径，相对工作区，例如 报告/项目总结.docx；不填自动生成' },
+          title: { type: 'string', description: '文档主标题（大号居中显示）' },
+          subtitle: { type: 'string', description: '副标题（可选）' },
+          author: { type: 'string', description: '作者（可选）' },
+          date: { type: 'string', description: '日期文字（可选）' },
+          overwrite: { type: 'boolean', description: '同名文件存在时是否覆盖，默认 false' },
+          blocks: {
+            type: 'array',
+            description:
+              '正文块数组。每块用 type 指定：heading{text,level}、paragraph{text,bold?,italic?,align?}、bullets{items}、numbered{items}、quote{text}、image{path,width?,height?,caption?}、table{headers,rows}、pageBreak。text 用纯文本，不要写 Markdown 标记。',
+            items: {
+              type: 'object',
+              properties: {
+                type: {
+                  type: 'string',
+                  enum: ['heading', 'paragraph', 'bullets', 'numbered', 'quote', 'image', 'table', 'pageBreak'],
+                  description: '块类型'
+                },
+                text: { type: 'string', description: 'heading/paragraph/quote 的文字' },
+                level: { type: 'integer', description: 'heading 的级别 1~3，默认 1' },
+                items: { type: 'array', items: { type: 'string' }, description: 'bullets/numbered 的列表项' },
+                path: { type: 'string', description: 'image 的图片路径，必须是工作区内的相对路径，例如 images/封面.png' },
+                width: { type: 'number', description: 'image 宽度（英寸），默认 5.5；高度不填时按图片比例自动算' },
+                height: { type: 'number', description: 'image 高度（英寸），可选' },
+                caption: { type: 'string', description: 'image 图注，可选' },
+                headers: { type: 'array', items: { type: 'string' }, description: 'table 表头；可以为空数组' },
+                rows: {
+                  type: 'array',
+                  items: { type: 'array', items: { type: 'string' } },
+                  description: 'table 数据行，每行是一个字符串数组'
+                },
+                bold: { type: 'boolean', description: 'paragraph 是否整段加粗' },
+                italic: { type: 'boolean', description: 'paragraph 是否整段斜体' },
+                align: { type: 'string', enum: ['left', 'center', 'right'], description: 'paragraph 对齐方式' }
+              },
+              required: ['type']
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'write_pptx',
+      description:
+        '生成并保存一个真正的 PowerPoint 演示文稿（.pptx）到工作区，不需要本机装 PowerPoint 或 Python，也不要自己写脚本。' +
+        '每页 slide 用 layout 指定版式（不填会按内容推断）：' +
+        'title=封面（title+subtitle，不能带正文）、section=章节页（不能带正文）、bullets=标题+要点、image=标题+图片、chart=标题+图表、table=标题+表格、twoColumn=左侧要点+右侧图片或图表。' +
+        '版式要求：bullets 页只能有 bullets；image 页只能有 images；chart 页只能有 chart；table 页只能有 table；twoColumn 必须有 bullets，右侧恰好放 images 或 chart 之一。' +
+        '图片路径用工作区相对路径，插画先用 generate_image 生成。图表 type 支持 bar/line/pie/doughnut，每个 series.values 都是数字且长度等于 categories。同名文件默认不覆盖，需要覆盖就传 overwrite:true。生成后把相对路径写进最终答复。',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '输出路径，相对工作区，例如 演示/产品介绍.pptx；不填自动生成' },
+          title: { type: 'string', description: '演示文稿元数据标题' },
+          subject: { type: 'string', description: '演示文稿主题（可选）' },
+          author: { type: 'string', description: '作者（可选）' },
+          overwrite: { type: 'boolean', description: '同名文件存在时是否覆盖，默认 false' },
+          theme: {
+            type: 'object',
+            description: '可选配色/字体覆盖',
+            properties: {
+              accent: { type: 'string', description: '强调色，例如 2563EB' },
+              dark: { type: 'string', description: '深色文字/封面背景' },
+              muted: { type: 'string', description: '次要文字颜色' },
+              light: { type: 'string', description: '浅色填充' },
+              background: { type: 'string', description: '内容页背景色' },
+              font: { type: 'string', description: '字体名，默认 Microsoft YaHei' }
+            }
+          },
+          slides: {
+            type: 'array',
+            description: '幻灯片数组，至少一页。每页必须有 title。',
+            items: {
+              type: 'object',
+              properties: {
+                layout: {
+                  type: 'string',
+                  enum: ['title', 'section', 'bullets', 'image', 'chart', 'table', 'twoColumn'],
+                  description: '版式；不填按内容推断'
+                },
+                title: { type: 'string', description: '这一页的标题' },
+                subtitle: { type: 'string', description: '副标题/说明，可选' },
+                bullets: { type: 'array', items: { type: 'string' }, description: '要点列表' },
+                images: {
+                  type: 'array',
+                  description: '图片列表',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      path: { type: 'string', description: '工作区相对路径' },
+                      caption: { type: 'string', description: '图注，可选' }
+                    },
+                    required: ['path']
+                  }
+                },
+                image: { type: 'string', description: '单图简写：图片路径（等价于 images 里放一张）' },
+                chart: {
+                  type: 'object',
+                  properties: {
+                    type: { type: 'string', enum: ['bar', 'line', 'pie', 'doughnut'], description: '图表类型，默认 bar' },
+                    title: { type: 'string', description: '图表标题，可选' },
+                    categories: { type: 'array', items: { type: 'string' }, description: '分类/横轴标签' },
+                    series: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          name: { type: 'string', description: '系列名' },
+                          values: { type: 'array', items: { type: 'number' }, description: '数值，长度与 categories 一致' }
+                        },
+                        required: ['name', 'values']
+                      },
+                      description: '数据系列；饼图/环形图只能有一个'
+                    }
+                  },
+                  required: ['categories', 'series']
+                },
+                table: {
+                  type: 'object',
+                  properties: {
+                    headers: { type: 'array', items: { type: 'string' }, description: '表头' },
+                    rows: { type: 'array', items: { type: 'array', items: { type: 'string' } }, description: '数据行' },
+                    widths: { type: 'array', items: { type: 'number' }, description: '列宽比例，可选，例如 [2,1]' }
+                  }
+                },
+                notes: { type: 'string', description: '演讲者备注，可选' },
+                background: { type: 'string', description: '这一页背景色，例如 F8FAFC；可选' }
+              },
+              required: ['title']
+            }
+          }
+        },
+        required: ['slides']
+      }
+    }
+  }
+]
+
 const CANVAS_TOOL_NAMES = new Set(['canvas_list', 'canvas_get', 'canvas_create', 'canvas_update', 'canvas_run'])
 
 const CANVAS_SCHEMAS = [
@@ -360,7 +517,7 @@ const CANVAS_SCHEMAS = [
   }
 ]
 
-SCHEMAS.push(...CANVAS_SCHEMAS)
+SCHEMAS.push(...CANVAS_SCHEMAS, ...OFFICE_SCHEMAS)
 
 function summarize(name, args) {
   switch (name) {
@@ -378,6 +535,8 @@ function summarize(name, args) {
     case 'canvas_create': return `${String(args.name || '未命名')} · ${Array.isArray(args.nodes) ? args.nodes.length : 0} 节点`
     case 'canvas_update': return `${String(args.id || '')}${args.name ? ' → ' + String(args.name) : ''}`
     case 'canvas_run': return `${String(args.id || '当前画布')}${args.resume ? ' · 续跑' : ''}`
+    case 'write_docx': return String(args.path || args.title || 'Word 文档').slice(0, 90)
+    case 'write_pptx': return `${String(args.path || args.title || 'PPT').slice(0, 70)}${Array.isArray(args.slides) ? ' · ' + args.slides.length + ' 页' : ''}`
     case 'see_screen': return '截屏'
     case 'control_computer': {
       const a = args.action || ''
@@ -609,6 +768,24 @@ async function execute(name, rawArgs, ctx) {
       }
     }
 
+    case 'write_docx': {
+      try {
+        const r = await officeTools.writeDocx(args, root)
+        return { text: r.text, ok: true, artifact: { path: r.path, kind: 'docx' } }
+      } catch (err) {
+        return { text: '生成 Word 文档失败：' + (err?.message || err), ok: false }
+      }
+    }
+
+    case 'write_pptx': {
+      try {
+        const r = await officeTools.writePptx(args, root)
+        return { text: r.text, ok: true, artifact: { path: r.path, kind: 'pptx' } }
+      } catch (err) {
+        return { text: '生成 PPT 失败：' + (err?.message || err), ok: false }
+      }
+    }
+
     case 'canvas_list': {
       try {
         const data = await ctx.canvasList()
@@ -669,4 +846,4 @@ async function execute(name, rawArgs, ctx) {
   }
 }
 
-module.exports = { SCHEMAS, CANVAS_TOOL_NAMES, WEB_SEARCH, GENERATE_IMAGE, SEE_SCREEN, CONTROL_COMPUTER, execute, summarize, safeJoin, parseArgs }
+module.exports = { SCHEMAS, CANVAS_TOOL_NAMES, OFFICE_TOOL_NAMES, WEB_SEARCH, GENERATE_IMAGE, SEE_SCREEN, CONTROL_COMPUTER, execute, summarize, safeJoin, parseArgs }

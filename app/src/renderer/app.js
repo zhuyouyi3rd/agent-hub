@@ -617,6 +617,30 @@ function addTool(e, done) {
           el.appendChild(img)
         }).catch(() => {})
       }
+
+      // Word/PPT 等生成文件：给一个一键打开和定位文件夹的入口
+      if (e.ok && e.artifact && e.artifact.path && !el.querySelector('.fileacts')) {
+        const rel = String(e.artifact.path).replace(/\\/g, '/')
+        const dir = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : ''
+        const label = e.artifact.kind === 'docx' ? '打开 Word' : e.artifact.kind === 'pptx' ? '打开 PPT' : '打开文件'
+        const row = document.createElement('div')
+        row.className = 'fileacts'
+        const open = document.createElement('button')
+        open.type = 'button'
+        open.textContent = label
+        open.onclick = (ev) => { ev.stopPropagation(); openFileByName(rel) }
+        const folder = document.createElement('button')
+        folder.type = 'button'
+        folder.textContent = '所在文件夹'
+        folder.onclick = (ev) => {
+          ev.stopPropagation()
+          const base = String(state.ws || '').replace(/[\\/]+$/, '')
+          const target = dir ? base + '\\' + dir.split('/').join('\\') : base
+          window.hub.openFolder(target)
+        }
+        row.append(open, folder)
+        el.appendChild(row)
+      }
     }
   }
   scrollDown()

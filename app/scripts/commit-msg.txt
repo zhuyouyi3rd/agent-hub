@@ -1,10 +1,10 @@
-feat(canvas): 对话里的 AI 可以读取、创建、修改并运行画布
+feat(office): 内置 Word 和 PPT 文档生成工具
 
-- 新增画布工具 canvas_list / canvas_get / canvas_create / canvas_update / canvas_run
-- 标准/放开权限的成员在对话里可用；只读成员只能查看；工作流节点内硬拒绝，避免运行中改自己
-- 修改已有画布和运行画布走统一确认；完整权限成员不询问
-- AI 创建的节点自动排版，支持成员、提示词、权限、额度、通道/模型等配置；修改结构会清空运行结果
-- AI 可从对话运行画布并等待节点产出；含人工确认/手动分支、或包含当前对话成员的画布会被拒绝
-- 运行时同步当前画布；flow_context / flow_saved 事件让界面实时切换和刷新 AI 操作的画布
-- 新增 test-flow-canvas-tools.js 覆盖工具权限、节点规范化/校验/排版、创建/修改/运行与真实工具调用链
-- README 增加 AI 调用画布的用法和限制
+- 新增 write_docx / write_pptx，在 Electron 主进程里用纯 JS 直接生成 .docx / .pptx，不依赖本机 Word、PowerPoint 或 Python
+- Word 支持主/副标题、作者日期、标题层级、段落、无序/有序列表、引用、图片、表格和分页
+- PPT 支持封面、章节页、要点、图片、柱状/折线/饼图/环形图、表格、双栏、主题配色和演讲者备注
+- 图片引用工作区相对路径，自动按比例缩放；输出文件名归一化，同名默认不覆盖，可用 overwrite:true 覆盖
+- 生成文件后自动记入工作区文件快照；工具卡片显示「打开 Word / 打开 PPT」和「所在文件夹」，聊天里的文件路径仍可点击
+- 标准/放开成员可用，只读成员不暴露；画布节点内也可使用；系统提示词补充 Office 工具用法
+- package.json 增加 docx、pptxgenjs、image-size 依赖；README 补充 Office 交付说明与已知限制
+- 新增 scripts/test-office.js 回归，覆盖真实文件结构、图片/图表/表格、覆盖保护、路径越界、版式校验和系统提示
