@@ -39,14 +39,18 @@ function psScript() {
   ].join('\n')
 }
 
-function detect() {
+function detect(env, force = false) {
+  if (force) {
+    if (pending) return pending.then(() => detect(env, true), () => detect(env, true))
+    cached = null
+  }
   if (cached) return Promise.resolve(cached)
   if (pending) return pending
   pending = new Promise((resolve, reject) => {
     execFile(
       PS,
       ['-NoProfile', '-NonInteractive', '-Command', PS_PREFIX + psScript()],
-      { timeout: 20000, maxBuffer: 1024 * 1024, windowsHide: true },
+      { timeout: 20000, maxBuffer: 1024 * 1024, windowsHide: true, env: env || process.env },
       (err, stdout, stderr) => {
         if (err && !stdout) {
           reject(new Error((err.message || '运行时探测失败') + (stderr ? '：' + String(stderr).slice(0, 200) : '')))

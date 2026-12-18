@@ -1,8 +1,9 @@
-feat(templates): 新增 Word/PPT/网站模板和后台服务预览入口
+feat(runtime): 自带便携 Node/npm 和可配置运行环境目录
 
-- 模板库新增三套场景模板：Word 报告（调研 → 写正文 + 配图 → Word 交付）、PPT 演示（定大纲 → 写要点 + 配图 → PPT 交付）、网站工程（定结构 → 写页面 → 后台启动静态服务 → 验收）
-- 模板节点自动分配现有成员，提示词直接复用 write_docx / write_pptx / check_environment / run_command 等工具；配图节点失败时允许跳过
-- run_command background 结果带 preview 元数据（进程 id、URL、日志路径），runtime 把它接到 tool_end
-- 后台进程卡片新增「打开预览」「查看日志」「停止服务」；新增 hub:openUrl / hub:stopProcess IPC 和 preload 桥接
-- 后台日志里的 0.0.0.0 / [::] 自动换成 127.0.0.1，便于浏览器预览
-- 补充 test-dev-tools 预览元数据与 URL 归一断言；更新 README 模板与工程预览说明
+- 登录时在 D:\AgentHubData\runtime\bin 生成 node.cmd / npm.cmd / npx.cmd；复用 AgentHub 的 Electron Node 和应用内置 npm（新增 npm 生产依赖）
+- run_command、后台进程和环境探测统一把该目录放到 PATH 最前面；内置 npm 通过 app.asar 运行
+- 设置新增「运行环境」区：显示便携目录和实测版本，可重新检测、打开目录；运行时摘要更新后同步到系统提示
+- 支持把便携 python.exe 等放进目录并优先使用；设置里重新检测可立即生效；没有时继续用系统 PATH
+- 非 ASCII 安装路径不生成 .cmd 包装器，避免 CMD 解析坏路径，回退到系统 PATH
+- 修复运行时探测强制刷新时与旧请求的竞态
+- 保留 P2a 的模板和预览功能；更新 README 的便携运行环境说明与已知限制

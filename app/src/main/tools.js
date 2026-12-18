@@ -5,6 +5,7 @@ const { execFile, spawn } = require('child_process')
 const officeTools = require('./office-tools')
 const background = require('./background')
 const environment = require('./environment')
+const runtimeEnv = require('./runtime-env')
 
 // 模型默认写的多是 PowerShell 语法，所以命令交给 PowerShell 执行（cmd 的 dir/type 在 PS 里也有别名）
 const PS = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
@@ -89,6 +90,7 @@ function runPowerShell(command, { cwd, timeoutMs, signal } = {}) {
       child = spawn(PS, ['-NoProfile', '-NonInteractive', '-Command', PS_PREFIX + command], {
         cwd,
         windowsHide: true,
+        env: runtimeEnv.env(),
         stdio: ['ignore', 'pipe', 'pipe']
       })
     } catch (err) {
@@ -993,7 +995,8 @@ async function execute(name, rawArgs, ctx) {
 
     case 'check_environment': {
       try {
-        const info = await environment.detect()
+        runtimeEnv.ensure()
+        const info = await environment.detect(runtimeEnv.env())
         const project = environment.scanProject(root)
         return { text: environment.text(info, project), ok: true }
       } catch (err) {

@@ -6,6 +6,7 @@ const llm = require('./llm')
 const metering = require('./metering')
 const tools = require('./tools')
 const environment = require('./environment')
+const runtimeEnv = require('./runtime-env')
 const canvasAssistant = require('./canvas-assistant')
 const search = require('./search')
 const store = require('./store')
@@ -43,7 +44,8 @@ class Runtime {
     this.envInfo = null       // 本机运行时探测结果（异步补齐，不阻塞启动）
     this.flowEngine = new FlowEngine(this)
     if (process.versions.electron) {
-      environment.detect().then(info => { this.envInfo = info }).catch(() => {})
+      try { runtimeEnv.ensure() } catch {}
+      environment.detect(runtimeEnv.env()).then(info => { this.envInfo = info }).catch(() => {})
     }
   }
 

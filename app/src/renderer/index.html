@@ -159,6 +159,14 @@
       <div id="agentList"></div>
       <button class="add" id="addAgent">+ 添加成员</button>
 
+      <h3>运行环境 <span class="h">Node / npm / Python 等</span></h3>
+      <div id="runtimeInfoBox" class="hint" style="white-space:pre-wrap;margin:8px 0">点击「重新检测」查看本机运行环境。</div>
+      <div class="row">
+        <button id="runtimeRefresh">重新检测</button>
+        <button id="runtimeOpen">打开便携运行时目录</button>
+      </div>
+      <p class="hint">node / npm / npx 使用应用自带的便携入口；也可以把便携版 python.exe 放进这个目录，命令和后台进程会优先使用它。</p>
+
       <h3>高级</h3>
       <div class="row">
         <label class="inline">每步上限 <input id="maxSteps" type="number" min="3" max="40" /></label>

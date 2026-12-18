@@ -61,6 +61,7 @@
   "dependencies": {
     "docx": "^9.17.0",
     "image-size": "^2.4.0",
+    "npm": "^11.6.2",
     "pptxgenjs": "^4.0.1"
   }
 }

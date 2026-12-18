@@ -104,6 +104,7 @@ API Key    sk-...（你自己的）
 - Word 文档：`write_docx` 直接生成 `.docx`（标题、段落、列表、引用、图片、表格、分页），不依赖本机 Word/Python
 - PPT 演示：`write_pptx` 直接生成 `.pptx`（封面、章节页、要点、图片、图表、表格、双栏、演讲者备注、主题配色），不依赖本机 PowerPoint/Python
 - 程序任务：`check_environment` 探测运行时，`edit_file` 精确改文件，`run_command` 支持超时/取消/后台进程和日志，`list_processes` / `read_process` / `stop_process` 管理常驻服务
+- 便携运行环境：自动生成 `node` / `npm` / `npx` 入口，设置里可查看 Node / Python / Git 等版本并打开便携目录
 - 电脑操作（可开关：截屏给模型看 + 模拟鼠标键盘）
 
 **界面**
@@ -155,7 +156,8 @@ API Key    sk-...（你自己的）
 - 用界面上的「停止」停掉正在跑的命令时，会终止对应的 PowerShell 进程树；应用退出时会停掉所有后台进程。
 - 命令行输出过长时，只把前 24k 字符交给模型，更多日志写到 `.hub/logs/`；后台日志在 `.hub/processes/`。
 - 模板库新增三套场景模板：**Word 报告**（调研 → 写正文 + 配图 → 交付 Word）、**PPT 演示**（定大纲 → 写要点 + 配图 → 交付 PPT）、**网站工程**（定结构 → 写静态页面 → 后台启动本地服务 → 验收）。模板会自动把任务节点分配给现有成员，并复用上面的 Office / 程序任务工具。
-- 程序任务目前使用本机已安装的运行时；便携 Node/Python 在下一步补齐。
+- 便携运行环境：应用每次登录会在 `D:\AgentHubData\runtime\bin` 生成 `node.cmd` / `npm.cmd` / `npx.cmd`，复用 AgentHub 自带的 Electron Node 和内置 npm；命令、后台进程和环境探测都会优先使用这个目录。
+- 设置 → 运行环境 可以查看检测结果、重新检测并打开便携目录；也可以把便携版 `python.exe` 等放进该目录，命令会优先使用。没有放便携 Python 时仍用系统 PATH；Node/npm 已经自带便携入口。
 
 ### 数据在哪
 
@@ -269,7 +271,7 @@ D:\AgentHubData\workspace\<工作区名>\
 - 独立窗口版本（`window.html`）因拿不到 Electron 主进程权限，目前走的是应用内浮窗
 - token/费用统计目前只覆盖画布运行记录；普通对话和群聊还不按会话汇总费用
 - Word/PPT 目前只支持新建，不支持读取或修改已有 Office 文件；Excel、PDF 和模板库还未提供
-- 程序任务依赖本机已安装的 Node/Python/命令行环境；便携运行时还未提供
+- 程序任务的 Node/npm 已自带便携入口；Python 仍优先用系统或你放进便携目录的版本
 - 工程预览目前调用系统浏览器打开本地 URL，不是内置浏览器
 
 ---

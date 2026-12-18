@@ -108,6 +108,7 @@ const state = {
   snapKind: 'none',
   snapReason: '',
   draft: null,
+  runtimeInfo: null,
   flows: [],
   flow: { id: '', name: '', workspaceId: '', nodes: [], edges: [] },
   flowOpen: false,
@@ -4669,6 +4670,11 @@ function bindUI() {
   }
 
   $('#btnSettings').onclick = openSettings
+if ($('#runtimeRefresh')) $('#runtimeRefresh').onclick = () => loadRuntimeInfo()
+if ($('#runtimeOpen')) $('#runtimeOpen').onclick = async () => {
+  if (!state.runtimeInfo?.binDir) await loadRuntimeInfo()
+  if (state.runtimeInfo?.binDir) window.hub.openFolder(state.runtimeInfo.binDir)
+}
   $('#btnTheme').onclick = () => applyTheme(currentTheme() === 'light' ? 'dark' : 'light')
   $('#btnComputer').onclick = toggleComputer
   $('#doEnableComputer').onclick = enableComputer
@@ -4806,6 +4812,19 @@ function toast(msg) {
 
 // ─────────────────────────────── 设置
 
+async function loadRuntimeInfo() {
+  const box = $('#runtimeInfoBox')
+  if (!box) return
+  box.textContent = '检测中…'
+  const r = await window.hub.runtimeInfo().catch(err => ({ ok: false, error: err?.message || String(err) }))
+  if (!r?.ok) {
+    box.textContent = '检测失败：' + (r?.error || '未知错误')
+    return
+  }
+  state.runtimeInfo = r
+  box.textContent = `便携运行时目录：${r.binDir}\n${r.summary || '未检测到可用运行时'}`
+}
+
 function openSettings() {
   state.draft = JSON.parse(JSON.stringify(state.cfg))
   state.draft.providers = state.draft.providers || []
@@ -4818,6 +4837,7 @@ function openSettings() {
   if ($('#computerUse')) $('#computerUse').checked = !!state.draft.computerUse
   renderAccentPicker()
   $('#modalSettings').hidden = false
+  loadRuntimeInfo()
 }
 
 function formatModelPriceText(map) {

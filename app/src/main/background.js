@@ -7,6 +7,7 @@ const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
 const { spawn, execFileSync } = require('child_process')
+const runtimeEnv = require('./runtime-env')
 
 const PS = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
 const PS_PREFIX = '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; '
@@ -42,6 +43,7 @@ function start(command, { root, cwd }) {
     child = spawn(PS, ['-NoProfile', '-NonInteractive', '-Command', PS_PREFIX + command], {
       cwd,
       windowsHide: true,
+      env: runtimeEnv.env(),
       stdio: ['ignore', fd, fd]
     })
   } catch (err) {

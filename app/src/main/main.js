@@ -545,4 +545,17 @@ function registerIpc() {
       return { ok: false, error: err?.message || String(err) }
     }
   })
+
+  ipcMain.handle('hub:runtimeInfo', async () => {
+    try {
+      const runtimeEnv = require('./runtime-env')
+      const environment = require('./environment')
+      runtimeEnv.ensure()
+      const info = await environment.detect(runtimeEnv.env(), true)
+      if (rt) rt.envInfo = info
+      return { ok: true, info, summary: environment.summary(info), binDir: runtimeEnv.binDir() }
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) }
+    }
+  })
 }
