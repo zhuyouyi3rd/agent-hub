@@ -5,6 +5,7 @@ const crypto = require('crypto')
 const llm = require('./llm')
 const metering = require('./metering')
 const tools = require('./tools')
+const canvasAssistant = require('./canvas-assistant')
 const search = require('./search')
 const store = require('./store')
 const db = require('./db')
@@ -37,6 +38,7 @@ class Runtime {
     this._snapWs = ''
     this.snapshots = []
     this._flowRunning = false // 工作流画布正在执行
+    this.activeCanvasId = ''   // 画布工具默认操作的画布（由界面同步）
     this.flowEngine = new FlowEngine(this)
   }
 
@@ -48,7 +50,7 @@ class Runtime {
       const a = this.agents.get(ev.agentId)
       if (a) ev.agentName = a.name
     }
-    if (ev.type !== 'ws_switch') {
+    if (ev.type !== 'ws_switch' && !ev.transient) {
       this.logs.push(ev)
       if (this.logs.length > 900) this.logs.splice(0, 300)
       this.persistEvent(ev)
@@ -392,6 +394,11 @@ class Runtime {
             '   不要连续盲点、不要一次做一大串动作；每步都确认后再继续。找不到目标就停下问用户，别乱点。'
           ].join('\n')
         : '',
+      !flow
+        ? (permission === 'read'
+            ? '画布：你可以用 canvas_list / canvas_get 查看当前工作区的画布和成员，但只读，不能创建、修改或运行画布。'
+            : '画布：你可以用 canvas_list、canvas_get、canvas_create、canvas_update、canvas_run 操作画布。只有用户明确要求时才使用，不要擅自修改或运行现有画布。普通节点多条出边会并行触发，多个入边会等所有上游完成后汇合；要二选一才用 branch 节点。修改已有画布前先 canvas_get 拿完整定义；canvas_update 传入的 nodes/edges 是整张替换。运行画布会真实调用成员并消耗额度，运行前确认用户意图。')
+        : '',
       '13. 工作区卫生（很重要）：',
       '   - 计划、草稿、临时脚本、调试用的 txt、试出来的中间图，一律先写到 `.tmp/` 目录下',
       '   - 任务收尾时不要把中间产物留在根目录；根目录只放用户要的最终成果',
@@ -603,17 +610,20 @@ class Runtime {
   // ────────────────────────────── 节点用量 / 预算
 
   toolDeniedReason(ctx, name) {
+    if (ctx?.flow && tools.CANVAS_TOOL_NAMES.has(name)) {
+      return '工作流节点内不能使用画布工具；要改画布请在对话里让成员操作，或手动打开画布。'
+    }
+    if (ctx?.flow && name === 'handoff') {
+      return '工作流节点内不能使用 handoff；需要转交请让画布连线到另一个节点。'
+    }
     const permission = ctx?.permission || 'standard'
     if (permission === 'read') {
-      const allowed = new Set(['list_files', 'read_file', 'say', 'ask_user'])
+      const allowed = new Set(['list_files', 'read_file', 'say', 'ask_user', 'canvas_list', 'canvas_get'])
       if (ctx.provider?.enableSearch) allowed.add('web_search')
       if (!allowed.has(name)) {
         return `当前权限是「只读」，工具 ${name} 不可用。不要重试，改用读取工具或直接说明无法完成。`
       }
       return ''
-    }
-    if (ctx.flow && name === 'handoff') {
-      return '工作流节点内不能使用 handoff；需要转交请让画布连线到另一个节点。'
     }
     if ((name === 'control_computer' || name === 'see_screen') && !this.cfg.computerUse) {
       return '电脑操作没有在设置里开启，这两个工具不可用。'
@@ -753,11 +763,14 @@ class Runtime {
 
       // 只读档只给查询类工具，写文件和执行命令根本不出现
       const baseTools = tools.SCHEMAS.filter(t => {
-        if (perm === 'read') return ['list_files', 'read_file', 'say', 'ask_user'].includes(t.function.name)
+        const name = t.function.name
+        // 画布工具只在对话里给：运行中的节点不能改自己所在的画布
+        if (ctx.flow && tools.CANVAS_TOOL_NAMES.has(name)) return false
+        if (perm === 'read') return ['list_files', 'read_file', 'say', 'ask_user', 'canvas_list', 'canvas_get'].includes(name)
         // 工作流节点的分工由画布连线表达，节点内不允许 handoff 绕过节点预算/权限
-        if (ctx.flow && t.function.name === 'handoff') return false
+        if (ctx.flow && name === 'handoff') return false
         // 电脑操作要单独开启，默认不给
-        if (t.function.name === 'control_computer') return !!this.cfg.computerUse
+        if (name === 'control_computer') return !!this.cfg.computerUse
         return true
       })
 
@@ -984,10 +997,19 @@ class Runtime {
     }
   }
 
-  /** 执行命令前征求用户同意（标准权限档） */
-  async confirmRun(agent, command) {
+  /** 需要用户点头的操作（执行命令、修改画布、运行画布） */
+  async confirmAction(agent, opts = {}) {
+    const kind = opts.kind || 'command'
+    const title = opts.title || (kind === 'command' ? '想执行一条命令' : '想操作')
+    const command = String(opts.command != null ? opts.command : (kind === 'command' ? (opts.detail || '') : '')).slice(0, 4000)
+    const detail = String(opts.detail != null ? opts.detail : command).slice(0, 6000)
+    const allowLabel = opts.allowLabel || (kind === 'command' ? '允许执行' : '确认')
+    const denyLabel = opts.denyLabel || (kind === 'command' ? '拒绝' : '取消')
     agent.status = 'waiting'
-    this.emit({ type: 'confirm', agentId: agent.id, command: String(command || '').slice(0, 2000) })
+    this.emit({
+      type: 'confirm', agentId: agent.id, kind, title, detail, command,
+      allowLabel, denyLabel
+    })
     this.emit({ type: 'agent_status', agentId: agent.id, status: 'waiting' })
 
     const allowed = await new Promise(resolve => { agent._confirm = resolve })
@@ -995,11 +1017,19 @@ class Runtime {
 
     agent.status = 'running'
     this.emit({ type: 'agent_status', agentId: agent.id, status: 'running' })
+    const label = kind === 'command' ? '命令' : (kind === 'canvas_update' ? '画布修改' : (kind === 'canvas_run' ? '画布运行' : title))
     this.emit({
       type: 'system',
-      text: allowed ? `${agent.name} 的命令已获准执行` : `${agent.name} 的命令被你拒绝了`
+      text: allowed
+        ? (kind === 'command' ? `${agent.name} 的命令已获准执行` : `${agent.name} 的${label}已获准`)
+        : (kind === 'command' ? `${agent.name} 的命令被你拒绝了` : `${agent.name} 的${label}被你取消了`)
     })
     return !!allowed
+  }
+
+  /** 执行命令前征求用户同意（标准权限档） */
+  async confirmRun(agent, command) {
+    return this.confirmAction(agent, { kind: 'command', command })
   }
 
   confirmAnswer(agentId, allow) {
@@ -1075,6 +1105,13 @@ class Runtime {
             return url
           }
         : null,
+
+      // 画布工具（只在对话里暴露；工作流节点内会被工具白名单/硬拦截排除）
+      canvasList: () => canvasAssistant.list(this),
+      canvasGet: (id, options) => canvasAssistant.get(this, id, options),
+      canvasCreate: (spec) => canvasAssistant.create(this, spec),
+      canvasUpdate: (spec) => canvasAssistant.update(this, agent, spec),
+      canvasRun: (id, options) => canvasAssistant.run(this, agent, id, options),
 
       handoff: async (targetName, note, task) => {
         const target = this.findAgent(targetName)

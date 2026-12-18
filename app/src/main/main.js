@@ -279,6 +279,20 @@ function registerIpc() {
     }
   })
 
+  ipcMain.handle('hub:setActiveCanvas', (_e, { id } = {}) => {
+    try {
+      const canvas = id ? db.getCanvas(String(id)) : null
+      if (!canvas || canvas.workspaceId !== rt.activeWsId) {
+        rt.activeCanvasId = ''
+        return { ok: true, id: '' }
+      }
+      rt.activeCanvasId = canvas.id
+      return { ok: true, id: canvas.id }
+    } catch (err) {
+      return { ok: false, error: err.message }
+    }
+  })
+
   ipcMain.handle('hub:flowSave', (_e, { flow }) => {
     try {
       const canvas = db.saveCanvas(flow)

@@ -238,6 +238,130 @@ const CONTROL_COMPUTER = {
   }
 }
 
+const CANVAS_NODE_PROPERTIES = {
+  id: { type: 'string', description: '节点 id，同一画布内唯一；用 edges 连线时必须先用 id。不填会自动生成。' },
+  title: { type: 'string', description: '节点标题，建议写清楚，例如「写散文」「配插画」「Word 交付」' },
+  type: {
+    type: 'string',
+    enum: ['agent', 'branch', 'approval', 'subflow'],
+    description: 'agent=成员任务；branch=条件分支（只选一条）；approval=人工确认；subflow=调用另一张画布。普通节点有多条出边时会并行执行。'
+  },
+  prompt: { type: 'string', description: '交给节点成员的任务说明。写清楚只做什么、产出什么、不要做什么。' },
+  agentId: { type: 'string', description: '负责成员的 id，从 canvas_list 的 agents 里选。approval 和 branch(manual) 不需要。' },
+  branchMode: { type: 'string', enum: ['ai', 'manual'], description: 'branch 的判断方式：ai=让成员选，manual=运行时让用户选；默认 ai' },
+  subflowId: { type: 'string', description: 'subflow 节点要调用的另一张画布 id' },
+  outputMode: { type: 'string', enum: ['full', 'summary', 'files', 'none'], description: '传给下游的内容，默认 full' },
+  allowEdit: { type: 'boolean', description: 'approval 节点确认时是否允许用户修改内容' },
+  providerId: { type: 'string', description: '可选：节点单独覆盖的通道 id' },
+  model: { type: 'string', description: '可选：节点单独覆盖的模型名' },
+  permission: { type: 'string', enum: ['read', 'standard', 'full'], description: '可选：这个节点的权限上限，只能比成员权限更严格' },
+  onError: { type: 'string', enum: ['stop', 'retry', 'skip'], description: '节点失败时：停止/重试/跳过，默认停止' },
+  retries: { type: 'integer', description: '失败重试次数，默认 1' },
+  timeoutSec: { type: 'integer', description: '单次超时秒数，0=不限' },
+  maxSteps: { type: 'integer', description: '最多步数，0=沿用全局' },
+  maxCalls: { type: 'integer', description: '模型请求次数上限，0=不限' },
+  maxTokens: { type: 'integer', description: '本节点 token 上限，0=不限' },
+  maxCost: { type: 'number', description: '本节点费用上限（元），0=不限' },
+  x: { type: 'number', description: '可选：节点横坐标；通常不填，平台会自动排版' },
+  y: { type: 'number', description: '可选：节点纵坐标' }
+}
+
+const CANVAS_TOOL_NAMES = new Set(['canvas_list', 'canvas_get', 'canvas_create', 'canvas_update', 'canvas_run'])
+
+const CANVAS_SCHEMAS = [
+  {
+    type: 'function',
+    function: {
+      name: 'canvas_list',
+      description:
+        '查看当前工作区的画布、成员和通道能力。返回画布 id/名称/节点数/通路数、当前画布 id、成员 id/名字/模型/权限/是否能画图、通道的模型和绘图模型（不含密钥）。' +
+        '要搭画布或运行画布前，先用它拿画布 id 和成员 id。',
+      parameters: { type: 'object', properties: {} }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'canvas_get',
+      description:
+        '读取一张画布的完整定义（节点配置和通路），并返回校验问题。默认不包含运行结果；includeResults=true 时会带上节点状态和输出。' +
+        '修改已有画布前必须先调用它，拿完整 nodes/edges 再改。',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '画布 id 或完整名称；不填=当前画布' },
+          includeResults: { type: 'boolean', description: '是否带上节点运行状态和输出，默认 false' }
+        }
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'canvas_create',
+      description:
+        '新建一张画布。普通节点有多条出边时会并行触发下游；多个入边会等所有上游完成后再汇合；branch 节点只选择一条出边。' +
+        '要“同时写文章和画插画”，用普通节点分成两条支路再汇合，不要用 branch 节点二选一。' +
+        'agent 节点需要 prompt 和 agentId；branch(ai) 需要 agentId；subflow 需要 subflowId。成员和画布 id 必须来自 canvas_list。' +
+        '节点会自动排版（也可以传 x/y）。返回画布 id 和校验问题；问题不为空时仍会保存，方便后续修正。',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: '画布名称' },
+          nodes: { type: 'array', description: '节点列表', items: { type: 'object', properties: CANVAS_NODE_PROPERTIES, required: ['title'] } },
+          edges: {
+            type: 'array',
+            description: '通路列表，from/to 使用节点 id',
+            items: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } }, required: ['from', 'to'] }
+          }
+        },
+        required: ['name']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'canvas_update',
+      description:
+        '修改一张已有画布。传入 nodes 或 edges 就是整张替换（不会和旧节点合并）；不传的部分保持不变。只改名字可以只传 name。' +
+        '修改结构会清空已有运行结果。操作前会请用户确认（完整权限成员除外）。要修改已有画布，先用 canvas_get 拿完整定义。',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '画布 id 或完整名称' },
+          name: { type: 'string', description: '新画布名；不传=不改' },
+          nodes: { type: 'array', description: '新的完整节点列表；传了就是整张替换', items: { type: 'object', properties: CANVAS_NODE_PROPERTIES, required: ['title'] } },
+          edges: {
+            type: 'array',
+            description: '新的完整通路列表；传了就是整张替换',
+            items: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } }, required: ['from', 'to'] }
+          }
+        },
+        required: ['id']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'canvas_run',
+      description:
+        '从对话里运行一张画布，等它跑完后返回执行状态和节点产出。会真实调用成员、消耗 API 额度，运行前会请用户确认（完整权限成员除外）。' +
+        '包含人工确认或手动分支节点的画布暂不支持从对话里运行；请让用户打开画布手动运行。当前正在对话的成员不能在它自己参与运行。',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '画布 id 或完整名称；不填=当前画布' },
+          resume: { type: 'boolean', description: 'true=只续跑未完成节点；默认从头运行' }
+        }
+      }
+    }
+  }
+]
+
+SCHEMAS.push(...CANVAS_SCHEMAS)
+
 function summarize(name, args) {
   switch (name) {
     case 'list_files': return args.path || '.'
@@ -249,6 +373,11 @@ function summarize(name, args) {
     case 'generate_image': return String(args.prompt || '').slice(0, 60)
     case 'handoff': return `→ ${args.agent}`
     case 'ask_user': return String(args.question || '').slice(0, 80)
+    case 'canvas_list': return '画布列表'
+    case 'canvas_get': return String(args.id || '当前画布')
+    case 'canvas_create': return `${String(args.name || '未命名')} · ${Array.isArray(args.nodes) ? args.nodes.length : 0} 节点`
+    case 'canvas_update': return `${String(args.id || '')}${args.name ? ' → ' + String(args.name) : ''}`
+    case 'canvas_run': return `${String(args.id || '当前画布')}${args.resume ? ' · 续跑' : ''}`
     case 'see_screen': return '截屏'
     case 'control_computer': {
       const a = args.action || ''
@@ -480,6 +609,51 @@ async function execute(name, rawArgs, ctx) {
       }
     }
 
+    case 'canvas_list': {
+      try {
+        const data = await ctx.canvasList()
+        return { text: JSON.stringify(data), ok: true }
+      } catch (err) {
+        return { text: '读取画布列表失败：' + (err?.message || err), ok: false }
+      }
+    }
+
+    case 'canvas_get': {
+      try {
+        const data = await ctx.canvasGet(String(args.id || ''), { includeResults: !!args.includeResults })
+        return { text: JSON.stringify(data), ok: true }
+      } catch (err) {
+        return { text: '读取画布失败：' + (err?.message || err), ok: false }
+      }
+    }
+
+    case 'canvas_create': {
+      try {
+        const data = await ctx.canvasCreate(args)
+        return { text: JSON.stringify(data), ok: true }
+      } catch (err) {
+        return { text: '新建画布失败：' + (err?.message || err), ok: false }
+      }
+    }
+
+    case 'canvas_update': {
+      try {
+        const data = await ctx.canvasUpdate(args)
+        return { text: JSON.stringify(data), ok: data?.ok !== false }
+      } catch (err) {
+        return { text: '修改画布失败：' + (err?.message || err), ok: false }
+      }
+    }
+
+    case 'canvas_run': {
+      try {
+        const data = await ctx.canvasRun(String(args.id || ''), { resume: !!args.resume })
+        return { text: JSON.stringify(data), ok: data?.ok !== false }
+      } catch (err) {
+        return { text: '运行画布失败：' + (err?.message || err), ok: false }
+      }
+    }
+
     case 'handoff': {
       const res = await ctx.handoff(String(args.agent || ''), String(args.note || ''), String(args.task || ''))
       return { text: res, ok: true }
@@ -495,4 +669,4 @@ async function execute(name, rawArgs, ctx) {
   }
 }
 
-module.exports = { SCHEMAS, WEB_SEARCH, GENERATE_IMAGE, SEE_SCREEN, CONTROL_COMPUTER, execute, summarize, safeJoin, parseArgs }
+module.exports = { SCHEMAS, CANVAS_TOOL_NAMES, WEB_SEARCH, GENERATE_IMAGE, SEE_SCREEN, CONTROL_COMPUTER, execute, summarize, safeJoin, parseArgs }

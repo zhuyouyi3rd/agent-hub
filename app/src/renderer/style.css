@@ -1545,6 +1545,8 @@ body.canvas-mode #composer { display: none; }
   font-size: 11px;
   line-height: 1.5;
   color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
   background: var(--code-bg);
   border: 1px solid var(--line);
   border-radius: 6px;

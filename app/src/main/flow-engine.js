@@ -174,6 +174,8 @@ class FlowEngine {
     const total = onlyNodeId ? 1 : (resume
       ? nodes.filter(n => !['done', 'skipped'].includes(String(n.status || ''))).length
       : nodes.length)
+    // 让界面先切到这次运行的画布；它不进事件日志，避免每次运行都把整张画布存一份。
+    this.emit({ type: 'flow_context', flow: JSON.parse(JSON.stringify(flow)), transient: true })
     this.emit({
       type: 'flow_start',
       flowId: String(flow.id || ''),

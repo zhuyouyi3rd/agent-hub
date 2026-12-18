@@ -710,25 +710,31 @@ function addDecision(e) {
 
 function addConfirm(e) {
   const a = byId(e.agentId)
+  const kind = e.kind || 'command'
+  const title = e.title || (kind === 'canvas_update' ? '想修改画布' : kind === 'canvas_run' ? '想运行画布' : '想执行一条命令')
+  const detail = e.detail != null ? e.detail : (e.command || '')
+  const allowLabel = e.allowLabel || (kind === 'command' ? '允许执行' : '确认')
+  const denyLabel = e.denyLabel || (kind === 'command' ? '拒绝' : '取消')
   const el = document.createElement('div')
   el.className = 'card confirm'
   el.dataset.agent = String(e.agentId || '')
   el.dataset.ask = 'confirm'
   el.innerHTML = `
-    <div class="card-h">⚠ ${esc(a?.name || '成员')} 想执行一条命令</div>
+    <div class="card-h">⚠ ${esc(a?.name || '成员')} ${esc(title)}</div>
     <div class="card-b">
-      <pre class="cmd">${esc(e.command || '')}</pre>
+      <pre class="cmd">${esc(detail)}</pre>
       <div class="btns">
-        <button class="btn-s pri" data-allow="1">允许执行</button>
-        <button class="btn-s danger" data-allow="0">拒绝</button>
+        <button class="btn-s pri" data-allow="1">${esc(allowLabel)}</button>
+        <button class="btn-s danger" data-allow="0">${esc(denyLabel)}</button>
       </div>
     </div>`
   el.querySelectorAll('button[data-allow]').forEach(btn => {
     btn.onclick = async () => {
       const allow = btn.dataset.allow === '1'
       el.classList.add('done')
+      const resolved = allow ? (kind === 'command' ? '已允许执行' : '已允许') : (kind === 'command' ? '已拒绝' : '已取消')
       el.querySelector('.card-b').innerHTML =
-        `<div class="resolved">${allow ? '已允许执行' : '已拒绝'}</div>`
+        `<div class="resolved">${resolved}</div>`
       await window.hub.confirm({ agentId: e.agentId, allow })
       clearFlowAskFor(e.agentId, 'confirm')
     }
@@ -873,7 +879,13 @@ function onEvent(e) {
       if (state.flowRunning) {
         enqueueFlowAsk({
           source: 'agent', kind: 'confirm', agentId: e.agentId,
-          command: e.command || '', at: Date.now()
+          command: e.command || '',
+          title: e.title || '',
+          detail: e.detail != null ? e.detail : (e.command || ''),
+          allowLabel: e.allowLabel || '',
+          denyLabel: e.denyLabel || '',
+          confirmKind: e.kind || 'command',
+          at: Date.now()
         })
       }
       break
@@ -913,6 +925,29 @@ function onEvent(e) {
       state.roster.forEach(a => { a.status = 'idle' })
       renderAll()
       toast('当前工作区的对话已清空，文件都还在')
+      break
+    }
+    case 'flow_context': {
+      if (e.flow) adoptFlowSnapshot(e.flow)
+      break
+    }
+    case 'flow_saved': {
+      const c = e.canvas
+      if (!c || !c.id) break
+      if (state.flow.id === c.id) {
+        adoptFlowSnapshot(c)
+      } else {
+        const summary = {
+          id: c.id, name: c.name || '', workspaceId: c.workspaceId || state.activeWsId,
+          nodeCount: Array.isArray(c.nodes) ? c.nodes.length : 0,
+          edgeCount: Array.isArray(c.edges) ? c.edges.length : 0,
+          createdAt: c.createdAt, updatedAt: c.updatedAt
+        }
+        const idx = state.flows.findIndex(f => f.id === c.id)
+        if (idx >= 0) state.flows[idx] = { ...state.flows[idx], ...summary }
+        else state.flows.unshift(summary)
+        renderFlowList()
+      }
       break
     }
     case 'flow_start': {
@@ -1564,6 +1599,72 @@ async function saveFlowNow() {
   try { await window.hub.flowSave(flowData()) } catch (err) { console.error('[flow] 保存失败', err) }
 }
 
+function notifyActiveCanvas() {
+  const id = state.flow?.id || ''
+  if (!id) return
+  try {
+    const p = window.hub?.setActiveCanvas?.(id)
+    if (p && typeof p.catch === 'function') p.catch(() => {})
+  } catch {}
+}
+
+/** 主进程/AI 改了画布，或主进程准备运行另一张画布时，把界面同步过去。 */
+function adoptFlowSnapshot(raw) {
+  if (!raw || !raw.id) return false
+  const id = String(raw.id)
+  const changed = state.flow?.id !== id
+  if (changed) {
+    if (state.flow?.id) saveFlowViewNow()
+    state.flowSelected = new Set()
+    state.flowEditSnapshot = null
+    state.flowUndo = []
+    state.flowRedo = []
+    state.flowRuns = []
+    state.selectedRunId = ''
+    state.currentRun = null
+    const savedView = readFlowView(id)
+    state.flowView = savedView || { x: 0, y: 0, zoom: 1 }
+    state.flowViewNeedsFit = !savedView && Array.isArray(raw.nodes) && raw.nodes.length > 0
+  }
+  state.flow = normalizeFlow(raw)
+  if (!changed) {
+    const ids = new Set(state.flow.nodes.map(n => n.id))
+    state.flowSelected = new Set([...state.flowSelected].filter(x => ids.has(x)))
+    state.flowUndo = []
+    state.flowRedo = []
+    state.flowEditSnapshot = null
+  }
+  if (flowSaveTimer) { clearTimeout(flowSaveTimer); flowSaveTimer = null }
+  rememberFlow(id)
+  syncActiveFlowSummary()
+  const summary = {
+    id,
+    name: state.flow.name,
+    workspaceId: state.flow.workspaceId,
+    nodeCount: state.flow.nodes.length,
+    edgeCount: state.flow.edges.length,
+    createdAt: raw.createdAt,
+    updatedAt: raw.updatedAt
+  }
+  const idx = state.flows.findIndex(f => f.id === id)
+  if (idx >= 0) state.flows[idx] = { ...state.flows[idx], ...summary }
+  else state.flows.unshift(summary)
+  notifyActiveCanvas()
+  renderFlowList()
+  updateFlowButtons()
+  updateFlowHud()
+  renderFlowRunDetail()
+  if (state.flowOpen) {
+    renderCanvas()
+    renderFlowAsk()
+    if (state.flowViewNeedsFit) {
+      fitFlowView()
+      state.flowViewNeedsFit = false
+    }
+  }
+  return true
+}
+
 /** 读取某个画布；成功返回 true */
 async function loadFlow(id) {
   if (state.flow?.id && state.flow.id !== id) saveFlowViewNow()
@@ -1590,6 +1691,7 @@ async function loadFlow(id) {
   state.flowView = savedView || { x: 0, y: 0, zoom: 1 }
   state.flowViewNeedsFit = !savedView && state.flow.nodes.length > 0
   rememberFlow(state.flow.id)
+  notifyActiveCanvas()
   syncActiveFlowSummary()
   renderFlowList()
   updateFlowButtons()
@@ -1853,6 +1955,7 @@ function openCanvas() {
   document.body.classList.add('canvas-mode')
   $('#chatWrap').hidden = true
   $('#canvasWrap').hidden = false
+  notifyActiveCanvas()
   renderFlowList()
   renderCanvas()
   applyFlowView()
@@ -3287,15 +3390,20 @@ function renderFlowAsk() {
   box.hidden = false
 
   if (ask.kind === 'confirm') {
+    const confirmKind = ask.confirmKind || 'command'
+    const title = ask.title || '想执行一条命令'
+    const detail = ask.detail != null ? ask.detail : (ask.command || '')
+    const allowLabel = ask.allowLabel || (confirmKind === 'command' ? '允许' : '确认')
+    const denyLabel = ask.denyLabel || (confirmKind === 'command' ? '拒绝' : '取消')
     box.innerHTML = `<div class="fask-row">
-      <span class="fask-tag">命令确认</span>
-      <span class="fask-msg">${esc(name)} 想执行：</span>
-      <code class="fask-cmd">${esc(ask.command || '')}</code>
+      <span class="fask-tag">${confirmKind === 'command' ? '命令确认' : '画布确认'}</span>
+      <span class="fask-msg">${esc(name)} ${esc(title)}：</span>
+      <code class="fask-cmd">${esc(detail)}</code>
       ${more}
       <span class="grow"></span>
       <span class="fask-btns">
-        <button class="btn-s pri" data-flow-allow="1">允许</button>
-        <button class="btn-s danger" data-flow-allow="0">拒绝</button>
+        <button class="btn-s pri" data-flow-allow="1">${esc(allowLabel)}</button>
+        <button class="btn-s danger" data-flow-allow="0">${esc(denyLabel)}</button>
       </span>
     </div>`
     box.querySelectorAll('[data-flow-allow]').forEach(btn => {
@@ -3303,7 +3411,7 @@ function renderFlowAsk() {
         if (state.flowAsk !== ask) return
         const allow = btn.dataset.flowAllow === '1'
         dropCurrentFlowAsk(ask)
-        markChatAskDone(ask.agentId, 'confirm', allow ? '已允许执行' : '已拒绝')
+        markChatAskDone(ask.agentId, 'confirm', allow ? (confirmKind === 'command' ? '已允许执行' : '已允许') : '已拒绝')
         try { await window.hub.confirm({ agentId: ask.agentId, allow }) } catch {}
       }
     })

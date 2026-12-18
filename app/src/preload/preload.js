@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('hub', {
 
   flowList: () => ipcRenderer.invoke('hub:flowList'),
   flowGet: (id) => ipcRenderer.invoke('hub:flowGet', { id }),
+  setActiveCanvas: (id) => ipcRenderer.invoke('hub:setActiveCanvas', { id }),
   flowSave: (flow) => ipcRenderer.invoke('hub:flowSave', { flow }),
   flowExport: (payload) => ipcRenderer.invoke('hub:flowExport', payload || {}),
   flowCreate: (payload) => ipcRenderer.invoke('hub:flowCreate', payload || {}),
