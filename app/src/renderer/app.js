@@ -641,6 +641,52 @@ function addTool(e, done) {
         row.append(open, folder)
         el.appendChild(row)
       }
+
+      // 后台开发服务器：直接给预览、日志和停止入口
+      if (e.preview && !el.querySelector('.procacts')) {
+        const p = e.preview
+        const row = document.createElement('div')
+        row.className = 'fileacts procacts'
+        let stopBtn = null
+        if (p.processId) {
+          stopBtn = document.createElement('button')
+          stopBtn.type = 'button'
+          stopBtn.textContent = '停止服务'
+          stopBtn.onclick = async (ev) => {
+            ev.stopPropagation()
+            stopBtn.disabled = true
+            const r = await window.hub.stopProcess(p.processId).catch(err => ({ ok: false, error: err?.message || String(err) }))
+            if (r?.ok) {
+              stopBtn.textContent = '已停止'
+              for (const b of row.querySelectorAll('button')) b.disabled = true
+              toast(r.already ? '这个服务已经结束了' : '后台服务已停止')
+            } else {
+              stopBtn.disabled = false
+              toast(r?.error || '停止服务失败')
+            }
+          }
+        }
+        if (p.log) {
+          const log = document.createElement('button')
+          log.type = 'button'
+          log.textContent = '查看日志'
+          log.onclick = (ev) => { ev.stopPropagation(); openFileByName(String(p.log).replace(/\\/g, '/')) }
+          row.appendChild(log)
+        }
+        if (p.url) {
+          const preview = document.createElement('button')
+          preview.type = 'button'
+          preview.textContent = '打开预览'
+          preview.onclick = async (ev) => {
+            ev.stopPropagation()
+            const r = await window.hub.openUrl(p.url).catch(err => ({ ok: false, error: err?.message || String(err) }))
+            if (!r?.ok) toast(r?.error || '打不开这个地址')
+          }
+          row.appendChild(preview)
+        }
+        if (stopBtn) row.appendChild(stopBtn)
+        if (row.children.length) el.appendChild(row)
+      }
     }
   }
   scrollDown()
@@ -2774,6 +2820,60 @@ function flowTemplates() {
           node('p4', '汇合建议', '比较三版方案，合并成一份最终建议', 3, 380, 360)
         ],
         edges: [{ from: 'p1', to: 'p4' }, { from: 'p2', to: 'p4' }, { from: 'p3', to: 'p4' }]
+      }]
+    },
+    {
+      id: 'word-report',
+      name: 'Word 报告',
+      desc: '调研 → 写正文 + 配图 → 生成 Word 文档',
+      openKey: 'main',
+      previewKey: 'main',
+      canvases: [{
+        key: 'main',
+        name: 'Word 报告',
+        nodes: [
+          node('wr1', '调研', '围绕用户主题做资料梳理：列出 5~8 条关键信息、3~4 个章节建议和报告标题。不要写完整报告。', 0, 80, 180),
+          node('wr2', '写正文', '根据上游调研结果写出报告正文。用【主标题】和【章节】标记，至少 3 个章节；不要生成文件，只输出正文。', 1, 380, 60),
+          node('wr3', '配图', '根据主题和调研要点，用 generate_image 生成一张适合报告封面的插图。filename 用 images/word-cover.png；如果同名文件已存在，换一个带序号的名字。生成后用一句话回复实际保存的相对路径。如果当前通道没有图像模型，直接说明原因并结束。', 2, 380, 340, { onError: 'skip' }),
+          node('wr4', '交付 Word', '用 write_docx 生成最终 Word 文档。文件保存为 reports/报告.docx；如果同名文件已存在，换一个带日期或序号的名字，不要覆盖用户文件。把上游「写正文」的产出整理成 title 和 blocks（heading/paragraph/bullets/table），标题要正式、段落要完整。先检查上游「配图」给出的图片路径（如果有）在工作区里是否存在；存在就作为报告开头的 image 块并加图注，不存在就不要引用。生成后检查文件存在，并回复文件相对路径、标题和大约字数。', 3, 680, 180)
+        ],
+        edges: [{ from: 'wr1', to: 'wr2' }, { from: 'wr1', to: 'wr3' }, { from: 'wr2', to: 'wr4' }, { from: 'wr3', to: 'wr4' }]
+      }]
+    },
+    {
+      id: 'ppt-deck',
+      name: 'PPT 演示',
+      desc: '定大纲 → 写要点 + 配图 → 生成 PPT',
+      openKey: 'main',
+      previewKey: 'main',
+      canvases: [{
+        key: 'main',
+        name: 'PPT 演示',
+        nodes: [
+          node('dp1', '定大纲', '围绕用户主题列出 5~7 页演示大纲，每页写标题和一句目的，最后给出整套演示的标题。不要生成文件。', 0, 80, 180),
+          node('dp2', '写要点', '根据上游大纲写出每页的标题和 3~5 条要点；每页用「## 标题」开头，下面列要点。不要生成文件，只输出文字；如果有可用数据，额外给出一组图表建议（分类和数值）。', 1, 380, 60),
+          node('dp3', '封面配图', '用 generate_image 生成一张演示封面图。filename 用 images/ppt-cover.png；如果同名文件已存在，换一个带序号的名字。生成后用一句话回复实际保存的相对路径。如果当前通道没有图像模型，直接说明原因并结束。', 2, 380, 340, { onError: 'skip' }),
+          node('dp4', '交付 PPT', '用 write_pptx 生成最终演示文稿。文件保存为 presentations/演示.pptx；如果同名文件已存在，换一个带日期或序号的名字，不要覆盖用户文件。根据上游「写要点」的产出生成 slides：封面用 title 版式并带 subtitle，内容页用 bullets 版式；如果上游「封面配图」给出的图片路径在工作区里存在，把它放到封面或单独图片页。每页必须有 title；如果有数字数据，可以补一页 chart。生成后检查文件存在，并回复相对路径。', 3, 680, 180)
+        ],
+        edges: [{ from: 'dp1', to: 'dp2' }, { from: 'dp1', to: 'dp3' }, { from: 'dp2', to: 'dp4' }, { from: 'dp3', to: 'dp4' }]
+      }]
+    },
+    {
+      id: 'web-site',
+      name: '网站工程',
+      desc: '定结构 → 写静态页面 → 本地跑起来 → 验收交付',
+      openKey: 'main',
+      previewKey: 'main',
+      canvases: [{
+        key: 'main',
+        name: '网站工程',
+        nodes: [
+          node('ws1', '需求与结构', '根据用户需求确定网站目标、页面结构和视觉方向，列出要创建的文件和验收标准。页面文件统一放在 site/ 目录下。', 0, 80, 180),
+          node('ws2', '写页面', '在 site/ 目录下创建静态网站文件：index.html、style.css、app.js（按需要增减）。使用现代简洁风格，不依赖外部 CDN。页面要能在浏览器里直接打开。', 1, 380, 180),
+          node('ws3', '本地运行', '先用 check_environment 看本机有哪些运行时。然后在 site/ 目录用 run_command background:true 启动本地静态服务器，例如 python -m http.server 5173；端口被占用就换一个。把后台 id、PID 和浏览器可访问的 http://127.0.0.1:端口/ 写进产出；如果日志里是 0.0.0.0，也换成 127.0.0.1。不要在前台运行常驻服务。若没有可用运行时，直接说明。', 2, 680, 180),
+          node('ws4', '验收与交付', '确认 site/ 里的文件和预览地址可用：用 run_command 检查 http://127.0.0.1:端口/ 能返回 200，或确认文件齐全。保留后台服务不要停止，把 [打开预览](http://127.0.0.1:端口/) 和文件路径给用户，并说明如何停止服务（让用户点后台进程卡片上的「停止服务」）。', 3, 980, 180)
+        ],
+        edges: [{ from: 'ws1', to: 'ws2' }, { from: 'ws2', to: 'ws3' }, { from: 'ws3', to: 'ws4' }]
       }]
     },
     {

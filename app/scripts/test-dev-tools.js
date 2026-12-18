@@ -72,6 +72,8 @@ async function main() {
     assert(bg.text.includes('http://127.0.0.1:59999'), 'background start should detect URL')
     const bgId = (bg.text.match(/已在后台启动：(bg-[a-z0-9]+)/) || [])[1]
     assert(bgId, 'background id missing')
+    assert(bg.preview && bg.preview.processId === bgId && bg.preview.url === 'http://127.0.0.1:59999', 'background preview metadata missing')
+    assert(background.urlsFrom('http://0.0.0.0:5173/').includes('http://127.0.0.1:5173/'), '0.0.0.0 URL should normalize to loopback')
     const read = await tools.execute('read_process', { id: bgId }, { root })
     assert(read.ok && read.text.includes('ready http://127.0.0.1:59999'), 'read_process failed: ' + read.text)
     const list = await tools.execute('list_processes', {}, { root })

@@ -1,10 +1,8 @@
-feat(dev): 补齐程序任务的编辑、命令和后台进程工具链
+feat(templates): 新增 Word/PPT/网站模板和后台服务预览入口
 
-- 新增 edit_file：对已有文本文件做精确替换，支持一次多处、all、CRLF/LF 归一；匹配不到或歧义时直接报错
-- run_command 升级：默认超时 120 秒，可用 timeoutSec 调大（最长 1800 秒）；支持 cwd 子目录；stdout/stderr 分开；非零退出码可见
-- 长输出只回传前 24k 字符，更多日志写入 .hub/logs；界面停止会中止正在跑的 PowerShell 进程树
-- 新增后台进程：run_command background:true 返回 bg id、PID、日志路径和日志中检测到的 URL
-- 新增 list_processes / read_process / stop_process；应用退出时自动停止所有后台进程
-- 新增 check_environment：实测 node/npm/python/pip/git/dotnet/java/tsc/pnpm/yarn 版本与路径，列出项目配置文件；运行时摘要异步注入系统提示
-- 标准权限的命令确认卡片补充工作目录、超时和后台常驻信息
-- 新增 scripts/test-dev-tools.js 回归；更新 README 的程序任务说明与已知限制
+- 模板库新增三套场景模板：Word 报告（调研 → 写正文 + 配图 → Word 交付）、PPT 演示（定大纲 → 写要点 + 配图 → PPT 交付）、网站工程（定结构 → 写页面 → 后台启动静态服务 → 验收）
+- 模板节点自动分配现有成员，提示词直接复用 write_docx / write_pptx / check_environment / run_command 等工具；配图节点失败时允许跳过
+- run_command background 结果带 preview 元数据（进程 id、URL、日志路径），runtime 把它接到 tool_end
+- 后台进程卡片新增「打开预览」「查看日志」「停止服务」；新增 hub:openUrl / hub:stopProcess IPC 和 preload 桥接
+- 后台日志里的 0.0.0.0 / [::] 自动换成 127.0.0.1，便于浏览器预览
+- 补充 test-dev-tools 预览元数据与 URL 归一断言；更新 README 模板与工程预览说明

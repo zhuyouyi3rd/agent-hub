@@ -522,4 +522,27 @@ function registerIpc() {
     await shell.openPath(target)
     return true
   })
+
+  // 工程预览：只允许打开 http/https，后台进程只能由用户主动停止
+  ipcMain.handle('hub:openUrl', async (_e, { url }) => {
+    try {
+      const u = new URL(String(url || ''))
+      if (!/^https?:$/.test(u.protocol)) return { ok: false, error: '只支持 http/https 地址' }
+      await shell.openExternal(u.toString())
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, error: '地址无效：' + (err?.message || err) }
+    }
+  })
+
+  ipcMain.handle('hub:stopProcess', (_e, { id }) => {
+    try {
+      if (!id) return { ok: false, error: '缺少进程 id' }
+      const r = require('./background').stop(String(id))
+      if (!r.ok) return r
+      return { ok: true, already: !!r.already, job: r.job }
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) }
+    }
+  })
 }

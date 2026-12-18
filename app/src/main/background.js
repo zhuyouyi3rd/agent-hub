@@ -132,7 +132,10 @@ function urlsFrom(text) {
   const re = /https?:\/\/[^\s"'<>]+/g
   let m
   while ((m = re.exec(String(text || '')))) {
-    const u = m[0].replace(/[),.;，。；]+$/g, '')
+    let u = m[0].replace(/[),.;，。；]+$/g, '')
+    // 0.0.0.0 / [::] 对用户不友好，预览地址统一换成 127.0.0.1
+    u = u.replace(/^(https?:\/\/)0\.0\.0\.0(?=[:/])/i, '$1127.0.0.1')
+    u = u.replace(/^(https?:\/\/)\[::\](?=[:/])/i, '$1127.0.0.1')
     if (!out.includes(u)) out.push(u)
   }
   return out

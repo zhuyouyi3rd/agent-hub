@@ -908,7 +908,8 @@ class Runtime {
         this.emit({
           type: 'tool_end', agentId: agent.id, name, brief, callId: tc.id,
           ok: res.ok, text: String(res.text || '').slice(0, 700),
-          ...(res.artifact ? { artifact: res.artifact } : {})
+          ...(res.artifact ? { artifact: res.artifact } : {}),
+          ...(res.preview ? { preview: res.preview } : {})
         })
         agent.history.push({ role: 'tool', tool_call_id: tc.id, content: String(res.text || '') })
         agent.trail.push({ kind: name, summary: `${name} ${brief}` })

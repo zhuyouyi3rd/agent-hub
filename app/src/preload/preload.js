@@ -47,6 +47,8 @@ contextBridge.exposeInMainWorld('hub', {
   theme: (t) => ipcRenderer.invoke('hub:theme', t),
   readImage: (payload) => ipcRenderer.invoke('hub:readImage', payload),
   openPath: (payload) => ipcRenderer.invoke('hub:openPath', payload),
+  openUrl: (url) => ipcRenderer.invoke('hub:openUrl', { url }),
+  stopProcess: (id) => ipcRenderer.invoke('hub:stopProcess', { id }),
   deleteMessage: (payload) => ipcRenderer.invoke('hub:deleteMessage', payload),
   searchMessages: (payload) => ipcRenderer.invoke('hub:searchMessages', payload),
   deleteSnapshot: (payload) => ipcRenderer.invoke('hub:deleteSnapshot', payload),

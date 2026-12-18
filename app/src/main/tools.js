@@ -972,7 +972,11 @@ async function execute(name, rawArgs, ctx) {
         text += r?.text ? '当前输出：\n' + r.text + '\n' : '（暂无输出）\n'
         if (urls.length) text += '检测到地址：' + urls.join(' ') + '\n'
         text += '用 list_processes / read_process / stop_process 管理。开发服务地址可以写进最终答复，例如 [打开预览](URL)。'
-        return { text, ok: last.status !== 'failed' }
+        return {
+          text,
+          ok: last.status !== 'failed',
+          preview: { processId: job.id, url: urls[0] || '', log: job.logRel, command: cmd }
+        }
       }
 
       const requestedSec = Number(args.timeoutSec)
