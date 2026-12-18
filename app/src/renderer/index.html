@@ -214,6 +214,24 @@
   </div>
 </div>
 
+<!-- 画布名称（新建 / 重命名） -->
+<div class="modal" id="modalFlowName" hidden>
+  <div class="sheet small">
+    <header><span id="flowNameTitle">画布名称</span><button class="x" data-close>×</button></header>
+    <div class="body">
+      <div class="row">
+        <span class="fl">名字</span>
+        <input id="flowNameInput" maxlength="80" autocomplete="off" placeholder="给画布起个名字" />
+      </div>
+      <p class="hint" id="flowNameHint">新画布会立刻打开，已有画布不会被改动。</p>
+    </div>
+    <footer>
+      <button class="ghost" data-close>取消</button>
+      <button class="primary" id="flowNameOk">确定</button>
+    </footer>
+  </div>
+</div>
+
 <!-- 存档 -->
 <div class="modal" id="modalSnap" hidden>
   <div class="sheet small">

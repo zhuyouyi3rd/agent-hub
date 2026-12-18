@@ -127,7 +127,8 @@ const state = {
   flowRuns: [],
   flowRunsOpen: false,
   selectedRunId: '',
-  currentRun: null
+  currentRun: null,
+  flowNameDialog: null
 }
 
 const chat = () => $('#chat')
@@ -1714,40 +1715,98 @@ async function switchFlow(id, { openCanvas: open = false } = {}) {
   return true
 }
 
-async function createFlow() {
-  if (state.flowRunning) return toast('工作流运行中，先停止或等它结束再新建画布')
-  const typed = window.prompt('新画布名称', '工作流画布')
-  if (typed === null) return
-  const name = String(typed || '').trim()
-  await saveFlowNow()
-  let r
-  try { r = await window.hub.flowCreate({ name }) } catch (err) { r = { ok: false, error: err?.message || String(err) } }
-  if (!r?.ok) return toast('新建画布失败：' + (r?.error || '未知原因'))
-  state.flows = Array.isArray(r.canvases) ? r.canvases : state.flows
-  await loadFlow(r.canvas.id)
-  openCanvas()
-  toast(`已新建画布「${r.canvas.name}」`)
+function nextFlowName() {
+  const used = new Set(state.flows.map(f => String(f.name || '')))
+  const base = '工作流画布'
+  if (!used.has(base)) return base
+  for (let i = 2; i < 10000; i++) {
+    const n = `${base} ${i}`
+    if (!used.has(n)) return n
+  }
+  return `${base} ${Date.now().toString(36)}`
 }
 
-async function renameFlow(id) {
+function openFlowNameModal(opts = {}) {
+  const mode = opts.mode === 'rename' ? 'rename' : 'new'
+  if (state.flowRunning) {
+    toast(mode === 'rename' ? '工作流运行中，先停止或等它结束再改画布名' : '工作流运行中，先停止或等它结束再新建画布')
+    return
+  }
+  closeAllModals()
+  state.flowNameDialog = { mode, id: String(opts.id || '') }
+  $('#flowNameTitle').textContent = mode === 'rename' ? '重命名画布' : '新建画布'
+  $('#flowNameHint').textContent = mode === 'rename'
+    ? '改名会同步显示在左侧列表和画布顶部。'
+    : '新画布会立刻打开，已有画布不会被改动。'
+  $('#flowNameOk').textContent = mode === 'rename' ? '改名' : '创建'
+  const input = $('#flowNameInput')
+  input.value = mode === 'rename' ? String(opts.name || '') : nextFlowName()
+  $('#modalFlowName').hidden = false
+  setTimeout(() => { input.focus(); input.select() }, 0)
+}
+
+function createFlow() {
+  openFlowNameModal({ mode: 'new' })
+}
+
+function renameFlow(id) {
   if (state.flowRunning) return toast('工作流运行中，先停止或等它结束再改画布名')
   const f = state.flows.find(x => x.id === id)
   if (!f) return
-  const typed = window.prompt('画布名称', f.name)
-  if (typed === null) return
-  const name = String(typed || '').trim()
-  if (!name || name === f.name) return
-  let r
-  try { r = await window.hub.flowRename(id, name) } catch (err) { r = { ok: false, error: err?.message || String(err) } }
-  if (!r?.ok) return toast('改名失败：' + (r?.error || '未知原因'))
-  state.flows = Array.isArray(r.canvases) ? r.canvases : state.flows
-  if (state.flow.id === id) {
-    state.flow.name = r.canvas?.name || name
-    scheduleFlowSave()
+  openFlowNameModal({ mode: 'rename', id, name: f.name })
+}
+
+async function submitFlowName() {
+  const dlg = state.flowNameDialog
+  if (!dlg) return
+  const input = $('#flowNameInput')
+  const name = String(input.value || '').trim()
+  if (!name) {
+    toast('画布名不能为空')
+    input.focus()
+    return
   }
-  renderFlowList()
-  updateFlowButtons()
-  if (state.flowOpen) renderCanvas()
+  const btn = $('#flowNameOk')
+  if (btn.disabled) return
+  if (dlg.mode === 'rename') {
+    const f = state.flows.find(x => x.id === dlg.id)
+    if (!f) return closeAllModals()
+    if (name === f.name) return closeAllModals()
+    if (state.flowRunning) return toast('工作流运行中，先停止或等它结束再改画布名')
+    btn.disabled = true
+    let r
+    try { r = await window.hub.flowRename(dlg.id, name) } catch (err) { r = { ok: false, error: err?.message || String(err) } }
+    btn.disabled = false
+    if (!r?.ok) return toast('改名失败：' + (r?.error || '未知原因'))
+    const renamed = r.canvas?.name || name
+    state.flows = Array.isArray(r.canvases) ? r.canvases : state.flows
+    if (state.flow.id === dlg.id) {
+      state.flow.name = renamed
+      scheduleFlowSave()
+    }
+    closeAllModals()
+    renderFlowList()
+    updateFlowButtons()
+    if (state.flowOpen) renderCanvas()
+    toast(`已改名为「${renamed}」`)
+    return
+  }
+
+  if (state.flowRunning) return toast('工作流运行中，先停止或等它结束再新建画布')
+  btn.disabled = true
+  try {
+    await saveFlowNow()
+    let r
+    try { r = await window.hub.flowCreate({ name }) } catch (err) { r = { ok: false, error: err?.message || String(err) } }
+    if (!r?.ok) return toast('新建画布失败：' + (r?.error || '未知原因'))
+    state.flows = Array.isArray(r.canvases) ? r.canvases : state.flows
+    await loadFlow(r.canvas.id)
+    closeAllModals()
+    openCanvas()
+    toast(`已新建画布「${r.canvas.name}」`)
+  } finally {
+    btn.disabled = false
+  }
 }
 
 async function copyFlow(id) {
@@ -4414,6 +4473,10 @@ function bindUI() {
   // 画布（工作流）
   const addFlowBtn = $('#addFlow')
   if (addFlowBtn) addFlowBtn.onclick = createFlow
+  $('#flowNameOk').onclick = submitFlowName
+  $('#flowNameInput').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); submitFlowName() }
+  })
   $('#flowAddNode').onclick = addFlowNode
   $('#flowRun').onclick = runFlowCanvas
   $('#flowResume').onclick = resumeFlowCanvas
@@ -4498,6 +4561,7 @@ function bindUI() {
 
 function closeAllModals() {
   $$('.modal').forEach(m => { m.hidden = true })
+  if (state.flowNameDialog) state.flowNameDialog = null
 }
 
 function toast(msg) {
