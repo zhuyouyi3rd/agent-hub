@@ -1252,6 +1252,21 @@ const FLOW_ZOOM_MIN = 0.2
 const FLOW_ZOOM_MAX = 2.5
 const FLOW_STAGE_W = 12000
 const FLOW_STAGE_H = 8000
+const FLOW_NODE_W = 240
+const FLOW_NODE_MIN_W = 180
+const FLOW_NODE_MAX_W = 900
+const FLOW_NODE_MIN_H = 120
+const FLOW_NODE_MAX_H = 1200
+
+function flowNodeWidth(n) {
+  const w = Number(n?.w)
+  return Number.isFinite(w) && w > 0 ? Math.max(FLOW_NODE_MIN_W, Math.min(FLOW_NODE_MAX_W, w)) : FLOW_NODE_W
+}
+
+function flowNodeHeight(n) {
+  const h = Number(n?.h)
+  return Number.isFinite(h) && h > 0 ? Math.max(FLOW_NODE_MIN_H, Math.min(FLOW_NODE_MAX_H, h)) : 0
+}
 
 // ─────────────────────────────── 画布：视口 / 选择 / 历史
 
@@ -1584,6 +1599,8 @@ function normalizeFlow(raw) {
       allowEdit: n.allowEdit !== false,
       x: Number.isFinite(+n.x) ? +n.x : 60,
       y: Number.isFinite(+n.y) ? +n.y : 60,
+      w: Number.isFinite(+n.w) && +n.w > 0 ? Math.max(FLOW_NODE_MIN_W, Math.min(FLOW_NODE_MAX_W, +n.w)) : FLOW_NODE_W,
+      h: Number.isFinite(+n.h) && +n.h > 0 ? Math.max(FLOW_NODE_MIN_H, Math.min(FLOW_NODE_MAX_H, +n.h)) : 0,
       status,
       output: String(n.output || ''),
       pass: String(n.pass || ''),
@@ -1636,6 +1653,8 @@ function flowData() {
       allowEdit: n.allowEdit !== false,
       x: Math.round(n.x),
       y: Math.round(n.y),
+      w: Math.round(flowNodeWidth(n)),
+      h: n.h > 0 ? Math.round(flowNodeHeight(n)) : 0,
       status: n.status || 'idle',
       output: n.output || '',
       pass: n.pass || '',
@@ -2287,6 +2306,9 @@ function flowNodeHtml(n) {
 
   const out = flowOutText(n)
   const outClass = n.status === 'error' ? 'err' : n.status === 'skipped' ? 'skip' : ''
+  const nodeW = flowNodeWidth(n)
+  const nodeH = flowNodeHeight(n)
+  const nodeSize = nodeH ? `width:${nodeW}px;height:${nodeH}px;` : `width:${nodeW}px;`
   const onError = ['stop', 'retry', 'skip'].includes(n.onError) ? n.onError : 'stop'
   const retries = Number.isFinite(+n.retries) ? +n.retries : 1
   const timeoutSec = Number.isFinite(+n.timeoutSec) ? +n.timeoutSec : 0
@@ -2334,7 +2356,7 @@ function flowNodeHtml(n) {
     ? '权限和额度作用于整个子流程（含嵌套）；权限只能收紧内部节点的权限，达到上限时子流程停止。'
     : '节点权限只能收紧成员权限；调用上限按模型请求次数计（重试也计入）；Token/费用上限包含本节点的模型与绘图调用。费用按设置里填的模型单价估算。'
 
-  return `<div class="fnode${state.flowSelected.has(n.id) ? ' selected' : ''}" data-id="${esc(n.id)}" data-type="${esc(type)}" data-status="${esc(n.status || 'idle')}" style="left:${n.x}px;top:${n.y}px">
+  return `<div class="fnode${state.flowSelected.has(n.id) ? ' selected' : ''}" data-id="${esc(n.id)}" data-type="${esc(type)}" data-status="${esc(n.status || 'idle')}" style="left:${n.x}px;top:${n.y}px;${nodeSize}">
     <div class="fnode-head">
       <span class="fgrip" title="拖动节点">⠿</span>
       <span class="fdot"></span>
@@ -2383,14 +2405,19 @@ function flowNodeHtml(n) {
     </div>
     <span class="fport in" title="输入"></span>
     <span class="fport out" title="拖到另一个节点建立通路"></span>
+    <span class="fresize" title="拖动右下角调整节点大小"></span>
   </div>`
 }
 
 function resizeFlowStage() {
   const stage = $('#flowStage')
   if (!stage) return
-  const maxX = state.flow.nodes.reduce((m, n) => Math.max(m, n.x + 400), 0)
-  const maxY = state.flow.nodes.reduce((m, n) => Math.max(m, n.y + 400), 0)
+  const maxX = state.flow.nodes.reduce((m, n) => Math.max(m, n.x + flowNodeWidth(n)), 0)
+  const maxY = state.flow.nodes.reduce((m, n) => {
+    const el = document.querySelector(`#flowNodes .fnode[data-id="${cssEsc(n.id)}"]`)
+    const h = el ? el.offsetHeight : (flowNodeHeight(n) || 400)
+    return Math.max(m, n.y + h)
+  }, 0)
   stage.style.width = Math.min(40000, Math.max(FLOW_STAGE_W, maxX + 2000)) + 'px'
   stage.style.height = Math.min(30000, Math.max(FLOW_STAGE_H, maxY + 2000)) + 'px'
 }
@@ -2403,6 +2430,7 @@ function renderCanvas() {
   box.innerHTML = state.flow.nodes.length
     ? state.flow.nodes.map(flowNodeHtml).join('')
     : '<div class="flow-empty">还没有节点：点上方「＋ 节点」，或把左侧成员直接拖进来；也可以从「模板库」开始</div>'
+  resizeFlowStage()
   drawFlowEdges()
   applyFlowView()
   updateFlowButtons()
@@ -2466,6 +2494,8 @@ function makeFlowNode(overrides = {}) {
     allowEdit: overrides.allowEdit ?? true,
     x: overrides.x ?? 60,
     y: overrides.y ?? 60,
+    w: overrides.w ?? FLOW_NODE_W,
+    h: overrides.h ?? 0,
     status: 'idle', output: '', pass: '', error: '',
     attempts: 0, elapsedMs: 0, attempt: 0,
     branchTarget: '', branchTitle: '', cascade: false,
@@ -2640,9 +2670,11 @@ function autoLayoutFlow() {
   const nodes = state.flow.nodes
   const nodeById = new Map(nodes.map(n => [n.id, n]))
   const heights = new Map()
+  const widths = new Map()
   for (const n of nodes) {
     const el = document.querySelector(`#flowNodes .fnode[data-id="${cssEsc(n.id)}"]`)
-    heights.set(n.id, el ? Math.max(110, el.offsetHeight) : 170)
+    heights.set(n.id, el ? Math.max(110, el.offsetHeight) : (flowNodeHeight(n) || 170))
+    widths.set(n.id, el ? Math.max(FLOW_NODE_MIN_W, el.offsetWidth) : flowNodeWidth(n))
   }
   const adjacency = new Map(nodes.map(n => [n.id, new Set()]))
   for (const e of state.flow.edges) {
@@ -2675,7 +2707,7 @@ function autoLayoutFlow() {
   }
   components.sort((a, b) => a.minY - b.minY || a.minX - b.minX)
 
-  const nodeWidth = 240
+  const nodeWidth = FLOW_NODE_W
   const colGap = 90
   const rowGap = 40
   let cursorY = 80
@@ -2714,12 +2746,13 @@ function autoLayoutFlow() {
         return na.y - nb.y || na.x - nb.x
       })
       let y = cursorY
+      const maxWidth = Math.max(...component.ids.map(id => widths.get(id) || nodeWidth))
       for (let rowStart = 0; rowStart < ordered.length; rowStart += cols) {
         const row = ordered.slice(rowStart, rowStart + cols)
         const rowHeight = Math.max(...row.map(id => heights.get(id) || 170))
         row.forEach((id, col) => {
           const n = nodeById.get(id)
-          n.x = 80 + col * (nodeWidth + colGap)
+          n.x = 80 + col * (maxWidth + colGap)
           n.y = y
         })
         y += rowHeight + rowGap
@@ -2741,6 +2774,13 @@ function autoLayoutFlow() {
       groups.get(r).push(id)
     }
     const ranks = [...groups.keys()].sort((a, b) => a - b)
+    const colX = new Map()
+    let cursorX = 80
+    for (const r of ranks) {
+      colX.set(r, cursorX)
+      const colW = Math.max(...groups.get(r).map(id => widths.get(id) || nodeWidth))
+      cursorX += colW + colGap
+    }
     const totals = new Map()
     let maxTotal = 0
     for (const r of ranks) {
@@ -2768,7 +2808,7 @@ function autoLayoutFlow() {
       let y = cursorY + (maxTotal - (totals.get(r) || 0)) / 2
       for (const id of list) {
         const n = nodeById.get(id)
-        n.x = 80 + r * (nodeWidth + colGap)
+        n.x = colX.get(r)
         n.y = Math.round(y)
         assignedY.set(id, n.y)
         y += (heights.get(id) || 170) + rowGap
@@ -3230,6 +3270,46 @@ async function importFlowFile(file) {
     .replace(/\.json$/i, '')
     .trim() || '导入的画布'
   return importFlowObject(obj, fallbackName)
+}
+
+function startFlowResize(e, el) {
+  if (state.flowRunning) return
+  const node = state.flow.nodes.find(n => n.id === el.dataset.id)
+  if (!node) return
+  commitFlowEdit()
+  e.preventDefault()
+  e.stopPropagation()
+  const sx = e.clientX, sy = e.clientY
+  const zoom = state.flowView.zoom || 1
+  const startW = el.offsetWidth
+  const startH = el.offsetHeight
+  const snapshot = captureFlowSnapshot()
+  let resized = false
+  const move = (ev) => {
+    if (!resized) {
+      if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 3) return
+      resized = true
+      pushUndoSnapshot(snapshot)
+      el.style.zIndex = ++flowNodeZ
+    }
+    const dx = (ev.clientX - sx) / zoom
+    const dy = (ev.clientY - sy) / zoom
+    const w = Math.max(FLOW_NODE_MIN_W, Math.min(FLOW_NODE_MAX_W, Math.round(startW + dx)))
+    const h = Math.max(FLOW_NODE_MIN_H, Math.min(FLOW_NODE_MAX_H, Math.round(startH + dy)))
+    node.w = w
+    node.h = h
+    el.style.width = w + 'px'
+    el.style.height = h + 'px'
+    resizeFlowStage()
+    drawFlowEdges()
+  }
+  const up = () => {
+    document.removeEventListener('mousemove', move)
+    document.removeEventListener('mouseup', up)
+    if (resized) scheduleFlowSave()
+  }
+  document.addEventListener('mousemove', move)
+  document.addEventListener('mouseup', up)
 }
 
 function startFlowDrag(e, el) {
@@ -4337,6 +4417,11 @@ function bindFlowCanvas() {
       if (e.target.closest('.fport.out')) { startFlowLink(e, el); return }
 
       const multi = e.shiftKey || e.ctrlKey || e.metaKey
+      if (e.target.closest('.fresize')) {
+        if (!multi && !state.flowSelected.has(id)) flowSetSelection([id])
+        startFlowResize(e, el)
+        return
+      }
       const control = e.target.closest('input,button,select,textarea')
       if (control) {
         if (!multi && !state.flowSelected.has(id)) flowSetSelection([id])
