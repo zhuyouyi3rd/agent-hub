@@ -519,6 +519,16 @@ function renderStatus() {
 
 // ─────────────────────────────── 左栏：存档点
 
+const SNAP_DELETE_CONFIRM_KEY = 'hub-snap-delete-confirm'
+
+function snapDeleteConfirmEnabled() {
+  try { return localStorage.getItem(SNAP_DELETE_CONFIRM_KEY) !== '0' } catch { return true }
+}
+
+function setSnapDeleteConfirmEnabled(on) {
+  try { localStorage.setItem(SNAP_DELETE_CONFIRM_KEY, on ? '1' : '0') } catch {}
+}
+
 function renderSnaps() {
   const box = $('#snapList')
 
@@ -568,9 +578,16 @@ function renderSnaps() {
     b.onclick = async () => {
       const s = state.snaps.find(x => x.sha === b.dataset.delete)
       if (!s) return
-      if (!confirm(`从历史里移除「${s.label}」？\n\n移除后这条记录不再显示，不能从这里回滚；当前文件不会变化。\n（对话不受影响）`)) return
+      let checkboxChecked = false
+      if (snapDeleteConfirmEnabled()) {
+        const c = await window.hub.confirmSnapDelete({ label: s.label })
+        if (!c.ok) { toast('确认失败：' + (c.error || '未知错误')); return }
+        if (c.response !== 0) return
+        checkboxChecked = !!c.checkboxChecked
+      }
       const r = await window.hub.snapDelete({ sha: s.sha })
       if (!r.ok) { toast('移除失败：' + (r.error || '未知错误')); return }
+      if (checkboxChecked) setSnapDeleteConfirmEnabled(false)
       state.snaps = r.list || []
       renderSnaps()
       toast('已从历史移除')
@@ -5013,6 +5030,7 @@ function openSettings() {
   $('#maxSteps').value = state.draft.maxSteps || 20
   $('#temperature').value = state.draft.temperature ?? 0.7
   if ($('#computerUse')) $('#computerUse').checked = !!state.draft.computerUse
+  if ($('#snapDeleteConfirm')) $('#snapDeleteConfirm').checked = snapDeleteConfirmEnabled()
   renderAccentPicker()
   $('#modalSettings').hidden = false
   loadRuntimeInfo()
@@ -5241,6 +5259,7 @@ $('#saveSettings').onclick = async () => {
   const r = await window.hub.saveConfig(cfg)
   state.cfg = r.config
   applyState(r.state)
+  setSnapDeleteConfirmEnabled(!!$('#snapDeleteConfirm')?.checked)
   const valid = new Set(state.roster.map(a => a.id))
   state.selected = new Set([...state.selected].filter(id => valid.has(id)))
   if (!state.selected.size && state.roster[0]) state.selected.add(state.roster[0].id)

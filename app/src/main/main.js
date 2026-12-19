@@ -496,6 +496,25 @@ function registerIpc() {
     catch (err) { return { ok: false, error: err.message } }
   })
 
+  ipcMain.handle('hub:confirmSnapDelete', async (e, { label } = {}) => {
+    try {
+      const owner = BrowserWindow.fromWebContents(e.sender) || win
+      const r = await dialog.showMessageBox(owner, {
+        type: 'none',
+        title: 'AgentHub',
+        message: `从历史里移除「${String(label || '这条存档')}」？`,
+        detail: '移除后这条记录不再显示，不能从这里回滚；当前文件不会变化。\n（对话不受影响）',
+        buttons: ['移除', '取消'],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+        checkboxLabel: '不再提示这个确认',
+        checkboxChecked: false
+      })
+      return { ok: true, response: r.response, checkboxChecked: !!r.checkboxChecked }
+    } catch (err) { return { ok: false, error: err.message } }
+  })
+
   ipcMain.handle('hub:snapshot', (_e, { label }) => {
     try { return { ok: true, snapshot: rt.snapshot(label) } }
     catch (err) { return { ok: false, error: err.message } }
