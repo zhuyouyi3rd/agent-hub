@@ -83,7 +83,8 @@ CREATE TABLE IF NOT EXISTS snapshots (
   commit_hash  TEXT,
   label        TEXT,
   file_count   INTEGER,
-  created_at   INTEGER
+  created_at   INTEGER,
+  hidden       INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS settings (
@@ -188,6 +189,13 @@ function migrate() {
     d.exec('CREATE INDEX IF NOT EXISTS idx_flow_runs_flow ON flow_runs(workspace_id, flow_id, started_at DESC)')
   } catch (err) {
     console.error('[db] flow_runs 字段迁移失败', err?.message || err)
+  }
+
+  try {
+    const cols = d.prepare('PRAGMA table_info(snapshots)').all().map(c => c.name)
+    if (!cols.includes('hidden')) d.exec('ALTER TABLE snapshots ADD COLUMN hidden INTEGER DEFAULT 0')
+  } catch (err) {
+    console.error('[db] snapshots 字段迁移失败', err?.message || err)
   }
 
   try {
@@ -506,9 +514,34 @@ function searchMessages(query, limit = 60) {
 function addSnapshot({ id, workspaceId, commitHash, label, fileCount, at }) {
   try {
     handle().prepare(
-      'INSERT OR REPLACE INTO snapshots (id,workspace_id,commit_hash,label,file_count,created_at) VALUES (?,?,?,?,?,?)'
+      `INSERT INTO snapshots (id,workspace_id,commit_hash,label,file_count,created_at,hidden)
+       VALUES (?,?,?,?,?,?,0)
+       ON CONFLICT(id) DO UPDATE SET
+         workspace_id=excluded.workspace_id,
+         commit_hash=excluded.commit_hash,
+         label=excluded.label,
+         file_count=excluded.file_count,
+         created_at=excluded.created_at`
     ).run(String(id), String(workspaceId), commitHash || '', label || '', fileCount || 0, at || Date.now())
   } catch {}
+}
+
+function renameSnapshot({ id, workspaceId, commitHash, label, at }) {
+  handle().prepare(
+    `INSERT INTO snapshots (id,workspace_id,commit_hash,label,file_count,created_at,hidden)
+     VALUES (?,?,?,?,0,?,0)
+     ON CONFLICT(id) DO UPDATE SET label=excluded.label, hidden=0`
+  ).run(String(id), String(workspaceId), commitHash || '', String(label || ''), at || Date.now())
+  return true
+}
+
+function hideSnapshot({ id, workspaceId, commitHash, label, at }) {
+  handle().prepare(
+    `INSERT INTO snapshots (id,workspace_id,commit_hash,label,file_count,created_at,hidden)
+     VALUES (?,?,?,?,0,?,1)
+     ON CONFLICT(id) DO UPDATE SET hidden=1`
+  ).run(String(id), String(workspaceId), commitHash || '', label || '', at || Date.now())
+  return true
 }
 
 function listSnapshots(workspaceId, limit = 60) {
@@ -734,7 +767,7 @@ module.exports = {
   readConfig, writeConfig, touchWorkspace,
   ensureSession, saveSessionState, loadSessionState, addMessage, listMessages, listMessagesInWorkspace,
   deleteMessage, clearSession, searchMessages,
-  addSnapshot, listSnapshots, deleteSnapshot,
+  addSnapshot, renameSnapshot, hideSnapshot, listSnapshots, deleteSnapshot,
   listCanvases, getCanvas, createCanvas, saveCanvas, renameCanvas, deleteCanvas, findCanvasReferences,
   saveFlowRun, listFlowRuns,
   migrateFrom, stats

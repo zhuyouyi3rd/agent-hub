@@ -372,6 +372,20 @@ aside {
 }
 .member:hover .kill { opacity: 1; }
 .member .kill:hover { background: var(--danger-faint); }
+.snap-acts { display: flex; align-items: center; gap: 1px; flex: none; }
+.snap-act {
+  border: none;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+  padding: 2px 3px;
+  border-radius: 4px;
+}
+.snap-act:hover { color: var(--accent); background: var(--accent-faint); }
+.snap-act.restore { color: var(--accent); }
+.snap-act.danger:hover { color: var(--danger); background: var(--danger-faint); }
 .member[draggable="true"] { cursor: grab; }
 .member[draggable="true"]:active { cursor: grabbing; }
 

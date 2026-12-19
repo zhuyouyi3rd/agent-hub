@@ -107,6 +107,7 @@ const state = {
   snaps: [],
   snapKind: 'none',
   snapReason: '',
+  snapDialog: null,
   draft: null,
   runtimeInfo: null,
   flows: [],
@@ -532,10 +533,14 @@ function renderSnaps() {
 
   box.innerHTML = state.snaps.map(s => {
     const t = new Date(s.at).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
-    const label = s.label.length > 16 ? s.label.slice(0, 16) + '…' : s.label
-    return `<div class="member" title="${esc(s.label)}">
+    const label = String(s.label || '未命名存档')
+    return `<div class="member" title="${esc(label)}">
       <span class="nm" style="font-size:11.5px"><span style="color:var(--dim);font-size:10px">${t}</span> ${esc(label)}</span>
-      <button class="kill" style="opacity:1;color:var(--accent)" data-restore="${s.sha}" title="把工作区文件回滚到这一步">↺</button>
+      <span class="snap-acts">
+        <button class="snap-act restore" data-restore="${esc(s.sha)}" title="把工作区文件回滚到这一步">↺</button>
+        <button class="snap-act" data-rename="${esc(s.sha)}" title="重命名这条存档">✎</button>
+        <button class="snap-act danger" data-delete="${esc(s.sha)}" title="从历史里移除这条存档">×</button>
+      </span>
     </div>`
   }).join('')
 
@@ -551,6 +556,45 @@ function renderSnaps() {
       toast(`文件已回滚到 ${new Date(s.at).toLocaleTimeString('zh-CN', { hour12: false })}`)
     }
   })
+
+  $$('#snapList [data-rename]').forEach(b => {
+    b.onclick = () => {
+      const s = state.snaps.find(x => x.sha === b.dataset.rename)
+      if (s) openSnapModal('rename', s)
+    }
+  })
+
+  $$('#snapList [data-delete]').forEach(b => {
+    b.onclick = async () => {
+      const s = state.snaps.find(x => x.sha === b.dataset.delete)
+      if (!s) return
+      if (!confirm(`从历史里移除「${s.label}」？\n\n移除后这条记录不再显示，不能从这里回滚；当前文件不会变化。\n（对话不受影响）`)) return
+      const r = await window.hub.snapDelete({ sha: s.sha })
+      if (!r.ok) { toast('移除失败：' + (r.error || '未知错误')); return }
+      state.snaps = r.list || []
+      renderSnaps()
+      toast('已从历史移除')
+    }
+  })
+}
+
+function openSnapModal(mode = 'new', snap = null) {
+  const rename = mode === 'rename' && snap
+  closeAllModals()
+  state.snapDialog = { mode: rename ? 'rename' : 'new', sha: rename ? String(snap.sha || '') : '' }
+  $('#snapModalTitle').textContent = rename ? '重命名存档' : '新建存档'
+  $('#snapModalHint').textContent = rename
+    ? '只改这条存档在历史里的名字，不影响文件内容和回滚能力。'
+    : '成员每改一次文件都会自动记一笔。这里手动打一个显眼的节点，方便之后整片回滚——回滚只退文件，对话不受影响。'
+  const input = $('#snapLabel')
+  input.placeholder = rename ? '新的存档名' : '存档名，例如：方案 A 确认前'
+  input.value = rename ? String(snap.label || '') : ''
+  $('#doSnap').textContent = rename ? '保存' : '存档'
+  $('#modalSnap').hidden = false
+  setTimeout(() => {
+    input.focus()
+    if (rename) input.select()
+  }, 30)
 }
 
 async function refreshSnaps() {
@@ -4789,22 +4833,45 @@ if ($('#runtimeOpen')) $('#runtimeOpen').onclick = async () => {
   $('#btnTheme').onclick = () => applyTheme(currentTheme() === 'light' ? 'dark' : 'light')
   $('#btnComputer').onclick = toggleComputer
   $('#doEnableComputer').onclick = enableComputer
-  $('#btnSave').onclick = () => {
-    $('#snapLabel').value = ''
-    $('#modalSnap').hidden = false
-    setTimeout(() => $('#snapLabel').focus(), 30)
-  }
+  $('#btnSave').onclick = () => openSnapModal('new')
   $('#doSnap').onclick = async () => {
-    const label = $('#snapLabel').value.trim() || ('手动存档 ' + now())
-    $('#modalSnap').hidden = true
-    const r = await window.hub.snapCommit({ label })
-    if (r.ok) {
-      state.snaps = r.list || []
-      renderSnaps()
-      toast(`已存档「${label}」`)
-    } else {
-      toast('存档失败：' + (r.error || '未知错误'))
+    const dlg = state.snapDialog || { mode: 'new' }
+    const input = $('#snapLabel')
+    const raw = input.value.trim()
+    const btn = $('#doSnap')
+    if (btn.disabled) return
+    if (dlg.mode === 'rename') {
+      if (!raw) { toast('存档名不能为空'); input.focus(); return }
+      const s = state.snaps.find(x => x.sha === dlg.sha)
+      if (!s) return closeAllModals()
+      if (raw === s.label) return closeAllModals()
+      btn.disabled = true
+      try {
+        const r = await window.hub.snapRename({ sha: dlg.sha, label: raw })
+        if (r.ok) {
+          state.snaps = r.list || []
+          renderSnaps()
+          closeAllModals()
+          toast(`已重命名为「${raw}」`)
+        } else {
+          toast('重命名失败：' + (r.error || '未知错误'))
+        }
+      } finally { btn.disabled = false }
+      return
     }
+    const label = raw || ('手动存档 ' + now())
+    btn.disabled = true
+    try {
+      const r = await window.hub.snapCommit({ label })
+      if (r.ok) {
+        state.snaps = r.list || []
+        renderSnaps()
+        closeAllModals()
+        toast(`已存档「${label}」`)
+      } else {
+        toast('存档失败：' + (r.error || '未知错误'))
+      }
+    } finally { btn.disabled = false }
   }
   $('#snapLabel').addEventListener('keydown', e => { if (e.key === 'Enter') $('#doSnap').click() })
 

@@ -1,4 +1,4 @@
-﻿'use strict'
+'use strict'
 /**
  * 工作区文件快照。
  * 优先用 git（增量、省空间、能看历史）；机器上没装 git 就降级成目录全量复制。
@@ -144,7 +144,7 @@ class SnapshotStore {
   list(limit = 30) {
     if (this.kind === 'git') {
       try {
-        const out = this.git(['log', `-n${limit}`, '--pretty=format:%h%x1f%at%x1f%s'])
+        const out = this.git(['log', `-n${limit}`, '--pretty=format:%H%x1f%at%x1f%s'])
         if (!out.trim()) return []
         return out.split('\n').map(line => {
           const [sha, at, subject] = line.split('\x1f')

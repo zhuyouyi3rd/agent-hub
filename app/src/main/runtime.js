@@ -1277,7 +1277,52 @@ class Runtime {
   // ────────────────────────────── 存档 / 回滚
 
   listSnaps(limit = 30) {
-    return this.snap ? this.snap.list(limit) : []
+    if (!this.snap) return []
+    const list = this.snap.list(Math.max(limit, 100))
+    if (!list.length) return []
+    let meta = []
+    try { meta = db.listSnapshots(this.activeWsId, 1000) } catch {}
+    const byKey = new Map()
+    for (const m of meta) {
+      if (m.id) byKey.set(String(m.id), m)
+      if (m.commit_hash) byKey.set(String(m.commit_hash), m)
+    }
+    const out = []
+    for (const item of list) {
+      const key = String(item.sha || '')
+      const m = byKey.get(key) || (key
+        ? meta.find(x => String(x.commit_hash || '').startsWith(key) || String(x.id || '').startsWith(key))
+        : null)
+      if (m && Number(m.hidden)) continue
+      out.push({ ...item, label: m && m.label ? m.label : item.label })
+    }
+    return out.slice(0, limit)
+  }
+
+  renameSnap(sha, label) {
+    if (!this.snap || this.snap.kind === 'none') throw new Error('文件快照不可用')
+    const text = String(label || '').trim().slice(0, 100)
+    if (!text) throw new Error('存档名不能为空')
+    const key = String(sha || '').trim()
+    const item = this.snap.list(1000).find(x => String(x.sha) === key || String(x.sha).startsWith(key))
+    if (!item) throw new Error('找不到这条存档记录')
+    db.renameSnapshot({
+      id: item.sha, workspaceId: this.activeWsId, commitHash: item.sha,
+      label: text, at: item.at
+    })
+    return this.listSnaps()
+  }
+
+  deleteSnap(sha) {
+    if (!this.snap || this.snap.kind === 'none') throw new Error('文件快照不可用')
+    const key = String(sha || '').trim()
+    const item = this.snap.list(1000).find(x => String(x.sha) === key || String(x.sha).startsWith(key))
+    if (!item) throw new Error('找不到这条存档记录')
+    db.hideSnapshot({
+      id: item.sha, workspaceId: this.activeWsId, commitHash: item.sha,
+      label: item.label, at: item.at
+    })
+    return this.listSnaps()
   }
 
   commitSnap(label) {

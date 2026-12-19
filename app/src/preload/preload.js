@@ -42,6 +42,8 @@ contextBridge.exposeInMainWorld('hub', {
   snapList: () => ipcRenderer.invoke('hub:snapList'),
   snapCommit: (payload) => ipcRenderer.invoke('hub:snapCommit', payload),
   snapRestore: (payload) => ipcRenderer.invoke('hub:snapRestore', payload),
+  snapRename: (payload) => ipcRenderer.invoke('hub:snapRename', payload),
+  snapDelete: (payload) => ipcRenderer.invoke('hub:snapDelete', payload),
   restore: (payload) => ipcRenderer.invoke('hub:restore', payload),
 
   theme: (t) => ipcRenderer.invoke('hub:theme', t),

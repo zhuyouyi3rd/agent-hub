@@ -251,10 +251,10 @@
 <!-- 存档 -->
 <div class="modal" id="modalSnap" hidden>
   <div class="sheet small">
-    <header><span>新建存档</span><button class="x" data-close>×</button></header>
+    <header><span id="snapModalTitle">新建存档</span><button class="x" data-close>×</button></header>
     <div class="body">
-      <input id="snapLabel" placeholder="存档名，例如：方案 A 确认前" />
-      <p class="hint">成员每改一次文件都会自动记一笔。这里手动打一个显眼的节点，方便之后整片回滚——回滚只退文件，对话不受影响。</p>
+      <input id="snapLabel" maxlength="80" placeholder="存档名，例如：方案 A 确认前" />
+      <p class="hint" id="snapModalHint">成员每改一次文件都会自动记一笔。这里手动打一个显眼的节点，方便之后整片回滚——回滚只退文件，对话不受影响。</p>
     </div>
     <footer>
       <button class="ghost" data-close>取消</button>

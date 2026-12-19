@@ -486,6 +486,16 @@ function registerIpc() {
     catch (err) { return { ok: false, error: err.message } }
   })
 
+  ipcMain.handle('hub:snapRename', (_e, { sha, label }) => {
+    try { return { ok: true, list: rt.renameSnap(sha, label) } }
+    catch (err) { return { ok: false, error: err.message } }
+  })
+
+  ipcMain.handle('hub:snapDelete', (_e, { sha }) => {
+    try { return { ok: true, list: rt.deleteSnap(sha) } }
+    catch (err) { return { ok: false, error: err.message } }
+  })
+
   ipcMain.handle('hub:snapshot', (_e, { label }) => {
     try { return { ok: true, snapshot: rt.snapshot(label) } }
     catch (err) { return { ok: false, error: err.message } }
