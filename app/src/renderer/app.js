@@ -434,7 +434,10 @@ function renderWorkspaces() {
     el.onclick = async (ev) => {
       if (ev.target.dataset.delWs) return
       const id = el.dataset.ws
-      if (id === state.activeWsId) return
+      if (id === state.activeWsId) {
+        if (state.flowOpen) closeCanvas()
+        return
+      }
       await saveFlowNow()
       const r = await window.hub.switchWs({ id })
       if (!r.ok && r.error) toast(r.error)
@@ -1061,6 +1064,7 @@ function onEvent(e) {
       break
     }
     case 'ws_switch': {
+      if (state.flowOpen) closeCanvas()
       applyState(e.state)
       replay(e.logs)
       renderAll()
