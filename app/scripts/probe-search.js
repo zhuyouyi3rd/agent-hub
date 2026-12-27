@@ -1,7 +1,7 @@
-'use strict'
+﻿'use strict'
 /** 诊断：DashScope 联网检索对不同 query 形式的返回差异 */
 const BASE = 'https://ws-drphv7e14fwm6s1n.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
-const KEY = 'sk-ws-H.XDXYIDM.yhgV.MEQCIAu8L4L9Vsi5DLJicLZGo_RUBf2EOW3c79Op3xNGrZ3wAiBQMKkI5FBgJM-0h_ViMhtd0N8sduRGqd8oWXBh_K9SnQ'
+const KEY = process.env.AGENTHUB_PROBE_KEY || ''
 
 async function ask(label, body) {
   const t0 = Date.now()

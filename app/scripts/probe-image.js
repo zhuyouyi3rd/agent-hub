@@ -1,7 +1,7 @@
-'use strict'
+﻿'use strict'
 /** 探测百炼的图像生成能力：OpenAI 兼容 /images/generations 是否可用 */
 const BASE = 'https://ws-drphv7e14fwm6s1n.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
-const KEY = 'sk-ws-H.XDXYIDM.yhgV.MEQCIAu8L4L9Vsi5DLJicLZGo_RUBf2EOW3c79Op3xNGrZ3wAiBQMKkI5FBgJM-0h_ViMhtd0N8sduRGqd8oWXBh_K9SnQ'
+const KEY = process.env.AGENTHUB_PROBE_KEY || ''
 const H = { 'Content-Type': 'application/json', Authorization: `Bearer ${KEY}` }
 
 async function tryIt(label, url, body, extraHeaders = {}) {

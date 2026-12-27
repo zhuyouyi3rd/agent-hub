@@ -1,10 +1,10 @@
-'use strict'
+﻿'use strict'
 /** 看千问返回的原始 tool_calls，判断是参数缺失还是 JSON 被截断 */
 const llm = require('../src/main/llm')
 const tools = require('../src/main/tools')
 
 const BASE = 'https://ws-drphv7e14fwm6s1n.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
-const KEY = 'sk-ws-H.XDXYIDM.yhgV.MEQCIAu8L4L9Vsi5DLJicLZGo_RUBf2EOW3c79Op3xNGrZ3wAiBQMKkI5FBgJM-0h_ViMhtd0N8sduRGqd8oWXBh_K9SnQ'
+const KEY = process.env.AGENTHUB_PROBE_KEY || ''
 
 ;(async () => {
   const r = await llm.chat({

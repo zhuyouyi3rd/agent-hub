@@ -4289,12 +4289,13 @@ function flowPanModifier(e) {
   return e.button === 1 || (e.button === 0 && (state.flowSpaceHeld || e.altKey))
 }
 
-function flowStartPan(e) {
+function flowStartPan(e, clearOnClick = false) {
   const scene = $('#flowScene')
   if (!scene) return
   e.preventDefault()
   const sx = e.clientX, sy = e.clientY
   const vx = state.flowView.x, vy = state.flowView.y, zoom = state.flowView.zoom
+  let moved = false
   scene.classList.add('flow-panning')
   scene.classList.remove('flow-pan-ready')
   const end = () => {
@@ -4303,58 +4304,12 @@ function flowStartPan(e) {
     window.removeEventListener('blur', end)
     scene.classList.remove('flow-panning')
     if (state.flowSpaceHeld) scene.classList.add('flow-pan-ready')
+    if (!moved && clearOnClick && !e.shiftKey && !e.ctrlKey && !e.metaKey) flowClearSelection()
     saveFlowViewNow()
   }
   const move = (ev) => {
+    if (!moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) >= 3) moved = true
     setFlowView({ x: vx + (ev.clientX - sx), y: vy + (ev.clientY - sy), zoom })
-  }
-  document.addEventListener('mousemove', move)
-  document.addEventListener('mouseup', end)
-  window.addEventListener('blur', end)
-}
-
-function flowStartMarquee(e) {
-  const scene = $('#flowScene')
-  const marquee = $('#flowMarquee')
-  if (!scene) return
-  e.preventDefault()
-  const additive = e.shiftKey || e.ctrlKey || e.metaKey
-  const base = additive ? new Set(state.flowSelected) : new Set()
-  if (!additive) flowSetSelection([])
-  const sx = e.clientX, sy = e.clientY
-  const start = flowClientToWorld(sx, sy)
-  let moved = false
-  const end = () => {
-    document.removeEventListener('mousemove', move)
-    document.removeEventListener('mouseup', end)
-    window.removeEventListener('blur', end)
-    if (marquee) marquee.hidden = true
-    if (!moved && additive) flowSetSelection([...base])
-  }
-  const move = (ev) => {
-    const dx = ev.clientX - sx
-    const dy = ev.clientY - sy
-    if (!moved && Math.hypot(dx, dy) < 3) return
-    moved = true
-    const finish = flowClientToWorld(ev.clientX, ev.clientY)
-    const x1 = Math.min(start.x, finish.x), x2 = Math.max(start.x, finish.x)
-    const y1 = Math.min(start.y, finish.y), y2 = Math.max(start.y, finish.y)
-    if (marquee) {
-      const r = scene.getBoundingClientRect()
-      marquee.hidden = false
-      marquee.style.left = (Math.min(sx, ev.clientX) - r.left) + 'px'
-      marquee.style.top = (Math.min(sy, ev.clientY) - r.top) + 'px'
-      marquee.style.width = Math.abs(ev.clientX - sx) + 'px'
-      marquee.style.height = Math.abs(ev.clientY - sy) + 'px'
-    }
-    const hit = new Set(base)
-    for (const n of state.flow.nodes) {
-      const el = document.querySelector(`#flowNodes .fnode[data-id="${cssEsc(n.id)}"]`)
-      const w = el ? el.offsetWidth : 240
-      const h = el ? el.offsetHeight : 180
-      if (n.x < x2 && n.x + w > x1 && n.y < y2 && n.y + h > y1) hit.add(n.id)
-    }
-    flowSetSelection([...hit])
   }
   document.addEventListener('mousemove', move)
   document.addEventListener('mouseup', end)
@@ -4708,20 +4663,14 @@ function bindFlowCanvas() {
       if (flowPanModifier(e)) { flowStartPan(e); return }
       if (e.button !== 0) return
       if (e.target.closest('.fnode, .fedge-hit')) return
-      flowStartMarquee(e)
+      flowStartPan(e, true)
     })
     scene.addEventListener('wheel', (e) => {
       if (!state.flowOpen) return
       if (e.target.closest('.flow-overlay')) return
       e.preventDefault()
-      if (e.ctrlKey || e.metaKey) {
-        zoomFlowAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0015))
-        return
-      }
-      let dx = e.deltaX || 0
-      let dy = e.deltaY || 0
-      if (e.shiftKey && !dx) { dx = dy; dy = 0 }
-      setFlowView({ x: state.flowView.x - dx, y: state.flowView.y - dy, zoom: state.flowView.zoom })
+      const factor = Math.exp(-(e.deltaY || 0) * 0.0015)
+      if (Math.abs(factor - 1) > 0.0001) zoomFlowAt(e.clientX, e.clientY, factor)
     }, { passive: false })
     scene.addEventListener('dragover', (e) => {
       if (!state.flowDragAgent || state.flowRunning) return

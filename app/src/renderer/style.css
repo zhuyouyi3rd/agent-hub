@@ -1333,15 +1333,6 @@ body.canvas-mode #composer { display: none; }
 .flow-chip:disabled { opacity: .32; cursor: not-allowed; }
 .flow-sep { flex: none; width: 1px; height: 18px; margin: 0 3px; background: var(--line); }
 .flow-selcount { flex: none; font-size: 10.5px; color: var(--dim); padding: 0 5px; }
-.flow-marquee {
-  position: absolute;
-  z-index: 35;
-  border: 1px solid var(--accent);
-  background: var(--accent-faint);
-  border-radius: 3px;
-  pointer-events: none;
-}
-
 .fnode {
   position: absolute;
   width: 240px;
